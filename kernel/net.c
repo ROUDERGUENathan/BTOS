@@ -591,7 +591,7 @@ static int dechunk(uint8_t *body, int blen) {
     return dst - body;
 }
 
-bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
+static bool http_une(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
     memset(r, 0, sizeof *r);
     uint32_t ip;
     if (!net.configured) { strcpy(r->error, "Pas de connexion réseau."); return false; }
@@ -627,6 +627,22 @@ bool http_get(const char *host, uint16_t port, const char *path, bool https, htt
     r->len = blen;
     kfree(buf);
     return true;
+}
+
+/* La pile n'a qu'une connexion TCP et qu'un état TLS. Pendant une attente,
+ * l'interface reste active : une seconde fenêtre pourrait lancer une requête et
+ * écraser la première. On la refuse. */
+bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
+    static bool occupe;
+    if (occupe) {
+        memset(r, 0, sizeof *r);
+        strcpy(r->error, "Une autre page est en cours de chargement : réessayez dans un instant.");
+        return false;
+    }
+    occupe = true;
+    bool ok = http_une(host, port, path, https, r);
+    occupe = false;
+    return ok;
 }
 
 /* ---------------------------------------------------------------- utilitaires et démarrage */
