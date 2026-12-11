@@ -11,6 +11,6 @@ typedef struct {
     bool active;
     char cipher[32];
     char subject[96];        /* nom du certificat présenté par le serveur */
-    bool cert_checked;       /* signature de la chaîne vérifiée (pas encore implémenté) */
+    bool cert_checked;       /* certificat, nom du site et dates vérifiés */
 } tls_info_t;
 extern tls_info_t tls_info;
