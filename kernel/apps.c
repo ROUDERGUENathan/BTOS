@@ -1,6 +1,7 @@
 /* BTOS — applications intégrées : Terminal, Fichiers, Bloc-notes, À propos */
 #include "disk.h"
 #include "wm.h"
+#include "son.h"
 #include "vfs.h"
 #include "pe.h"
 #include "net.h"
@@ -174,6 +175,27 @@ int term_read_line(window_t *w, char *buf, int max) {
     buf[n] = 0;
     t->ilen = 0; t->input[0] = 0;
     return n;
+}
+
+/* « bip » : une seconde de la (440 Hz), pour vérifier le son. */
+static void cmd_bip(window_t *w) {
+    uint32_t hz = snd_set_rate(48000);
+    if (!hz) { tprintf(w, "Pas de carte son.\n"); return; }
+    int16_t *pcm = kmalloc(hz * 4);
+    if (!pcm) return;
+    uint32_t reste = 0;                 /* position dans la période, en 1/hz */
+    for (uint32_t i = 0; i < hz; i++) {
+        /* sinus approché en entiers (Bhaskara), sur une demi-période de 32768 */
+        uint32_t phase = reste * 65536 / hz;
+        uint32_t x = phase & 0x7FFF, y = x * (0x8000 - x) >> 15;        /* 0 à 8192 */
+        int32_t v = (int32_t)(12000u * 16 * y / (5 * 8192 * 4 - 4 * y));
+        if (phase & 0x8000) v = -v;
+        pcm[2 * i] = pcm[2 * i + 1] = v;
+        reste = (reste + 440) % hz;
+    }
+    snd_push(pcm, hz);
+    kfree(pcm);
+    tprintf(w, "Bip : 440 Hz pendant 1 s à %u Hz.\n", hz);
 }
 
 static void cmd_help(window_t *w) {
@@ -393,6 +415,7 @@ static void term_exec(window_t *w, char *line) {
                                         disk_get(i)->kind == DISK_AHCI ? "SATA" : disk_get(i)->kind == DISK_USB ? "clé USB" : "IDE");
         if (!disk_count()) tprintf(w, "  aucun disque IDE ou SATA détecté\n");
     }
+    else if (!stricmp(line, "bip")) cmd_bip(w);
     else if (!stricmp(line, "redemarrer")) reboot();
     else if (!stricmp(line, "eteindre")) power_off();
     else {

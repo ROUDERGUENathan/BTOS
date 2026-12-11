@@ -78,6 +78,7 @@ found:
 static bool intel;                     /* carte Intel plutôt que Realtek */
 
 static void eth_send_raw(const uint8_t *frame, int len) {
+    if (net.avion) return;
     if (intel) {
         uint8_t courte[60] = { 0 };    /* une trame Ethernet fait au moins 60 octets */
         if (len < 60) { memcpy(courte, frame, len); frame = courte; len = 60; }
@@ -648,6 +649,7 @@ bool http_get(const char *host, uint16_t port, const char *path, bool https, htt
 static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
     memset(r, 0, sizeof *r);
     uint32_t ip;
+    if (net.avion) { strcpy(r->error, "Mode avion activé."); return false; }
     if (!net.configured) { strcpy(r->error, "Pas de connexion réseau."); return false; }
     if (!dns_resolve(host, &ip)) { snprintf(r->error, sizeof r->error, "Adresse introuvable : %s", host); return false; }
     if (!tcp_connect(ip, port)) { snprintf(r->error, sizeof r->error, "Le serveur %s ne répond pas.", host); return false; }

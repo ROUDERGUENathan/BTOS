@@ -4,6 +4,8 @@
 #include "wm.h"
 #include "vfs.h"
 #include "net.h"
+#include "reglages.h"
+#include "logo.h"
 
 static surface_t *wall, *wall_blur;
 static window_t *windows;
@@ -222,19 +224,10 @@ void draw_icon(surface_t *s, int type, int x, int y, int sz) {
         for (int k = -r; k <= r; k++) { int ww = (r - (k < 0 ? -k : k)) / 3 + 1; fill_rect(s, cx - ww, cy + k, ww * 2 + 1, 1, RGB(40, 150, 200)); fill_rect(s, cx + k, cy - ww, 1, ww * 2 + 1, RGB(40, 150, 200)); }
         break;
     }
-    case ICON_PRISM: {
-        /* logo : prisme triangulaire qui décompose la lumière */
-        int cx = x + u / 2, top = y + u * 14 / 100, base = y + u * 82 / 100;
-        for (int j = top; j <= base; j++) {
-            int half = (j - top) * u * 40 / 100 / (base - top);
-            uint32_t c = blend(RGB(255, 255, 255), RGB(150, 190, 255), (j - top) * 255 / (base - top));
-            fill_rect(s, cx - half, j, half * 2 + 1, 1, (c & 0xFFFFFF) | 0xE6000000u);
-        }
-        const uint32_t rb[] = { RGB(255, 90, 120), RGB(255, 190, 70), RGB(110, 230, 140), RGB(80, 170, 255) };
-        for (int i = 0; i < 4; i++)
-            brush(s, cx + u * 6 / 100, y + u * (48 + i * 6) / 100, x + u * 96 / 100, y + u * (40 + i * 12) / 100, lw > 1 ? lw / 2 : 1, rb[i]);
+    case ICON_PRISM:                     /* le logo BTOS, sur une tuile sombre */
+        icon_base(s, x, y, sz, RGB(44, 54, 104), RGB(14, 18, 44));
+        logo_dessiner(s, x, y, sz);
         break;
-    }
     }
 }
 
@@ -320,7 +313,7 @@ static void toggle_max(window_t *w) {
     if (w->maximized) { w->x = w->sx; w->y = w->sy; w->w = w->sw; w->h = w->sh; w->maximized = false; }
     else {
         w->sx = w->x; w->sy = w->y; w->sw = w->w; w->sh = w->h;
-        w->x = 6; w->y = 6; w->w = screen.w - 12; w->h = screen.h - 86;
+        w->x = 6; w->y = 44; w->w = screen.w - 12; w->h = screen.h - 124;
         w->maximized = true;
     }
     dirty = true;
@@ -608,7 +601,7 @@ static void move_cursor(void) {
 static void paint_notif(void) {
     if (!notif[0] || (int32_t)(ticks - notif_until) > 0) { notif[0] = 0; return; }
     int w = text_width(font_ui, notif) + 40;
-    rect_t r = { screen.w - w - 16, 16, w, 44 };
+    rect_t r = { screen.w - w - 120, 8, w, 36 };
     glass_panel(r, 14, 150);
     draw_text_center(&screen, font_ui, r, notif, RGB(20, 24, 40));
 }
@@ -624,7 +617,9 @@ static void redraw(void) {
     for (window_t *w = windows; w; w = w->next) if (!w->minimized) paint_window(w);
     paint_dock();
     if (menu_open) paint_menu();
-    paint_notif();
+    reglages_dessiner(&screen, wall_blur);
+    if (!reglages_verrouille()) paint_notif();
+    reglages_filtre(&screen);
     gfx_present();
     paint_cursor();
     dirty = false;
@@ -657,6 +652,7 @@ static void dock_click(int i) {
 }
 
 static void on_down(int x, int y, bool dbl) {
+    if (reglages_clic(x, y)) { menu_open = false; return; }
     if (menu_open) {
         rect_t m = menu_rect();
         if (in(m, x, y)) {
@@ -697,6 +693,8 @@ static void on_down(int x, int y, bool dbl) {
 }
 
 static bool on_move(int x, int y) {
+    if (reglages_verrouille()) return false;
+    if (reglages_glisser(x, y)) return true;
     if (drag_win) {
         if (drag_win->maximized) { drag_win->maximized = false; drag_win->w = drag_win->sw; drag_win->h = drag_win->sh; drag_dx = drag_win->w / 2; }
         drag_win->x = x - drag_dx;
@@ -736,6 +734,7 @@ static bool on_move(int x, int y) {
 }
 
 static void on_up(int x, int y) {
+    reglages_relacher();
     drag_win = resize_win = 0;
     if (capture_win && capture_win->mouse) {
         rect_t c = wm_client(capture_win);
@@ -766,7 +765,7 @@ void wm_pump(void) {
         }
         if (released & 1) on_up(mx, my);
         if (pressed || released) dirty = true;
-        if (e.dz) {
+        if (e.dz && !reglages_verrouille()) {
             window_t *w = window_at(mx, my);
             if (w && w->scroll) { w->scroll(w, e.dz); dirty = true; }
         }
@@ -775,7 +774,8 @@ void wm_pump(void) {
 
     int k;
     while ((k = kbd_get()) >= 0) {
-        if (k == KEY_SUPER) menu_open = !menu_open;
+        if (reglages_touche(k)) { dirty = true; continue; }
+        if (k == KEY_SUPER) { menu_open = !menu_open; reglages_fermer(); }
         else if (k == 27 && menu_open) menu_open = false;
         else if (focused && !focused->minimized && focused->key) focused->key(focused, k);
         dirty = true;

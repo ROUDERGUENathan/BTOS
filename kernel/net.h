@@ -5,6 +5,7 @@
 typedef struct {
     bool up;                 /* carte détectée */
     bool configured;         /* adresse obtenue par DHCP */
+    bool avion;              /* mode avion : plus rien n'est envoyé */
     uint8_t mac[6];
     uint32_t ip, mask, gateway, dns;   /* ordre réseau (big-endian) */
     const char *card;
