@@ -24,6 +24,8 @@ void heap_init(uintptr_t start, uintptr_t end) {
 }
 
 void *kmalloc(size_t n) {
+    /* refuser avant l'arrondi : une taille énorme repasserait à presque zéro */
+    if (n > total) { kprintf("kmalloc: demande trop grande (%u octets)\n", n); return 0; }
     n = (n + 15) & ~15u;
     for (block_t *b = head; b; b = b->next) {
         if (!b->free || b->size < n) continue;

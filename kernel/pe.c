@@ -167,6 +167,21 @@ static int fail(window_t *out, const char *msg) {
     return -1;
 }
 
+/* Un .exe peut être abîmé ou malveillant : toute adresse lue dans le fichier
+ * est vérifiée avant d'être utilisée. */
+#define IMAGE_MAX (64u << 20)
+
+/* La zone [rva, rva + len[ tient-elle dans une zone de « taille » octets ? */
+static bool dans(uint32_t rva, uint32_t len, uint32_t taille) {
+    return rva <= taille && len <= taille - rva;
+}
+
+/* La chaîne qui commence à rva se termine-t-elle dans l'image ? */
+static bool chaine_ok(uint32_t rva, uint32_t taille) {
+    while (rva < taille) if (!image[rva++]) return true;
+    return false;
+}
+
 int pe_run(const char *path, window_t *out) {
     char msg[600];
     vfs_file_t *f = vfs_find(path);
@@ -175,53 +190,77 @@ int pe_run(const char *path, window_t *out) {
     const uint8_t *d = f->data;
     if (f->size < 0x40 || d[0] != 'M' || d[1] != 'Z') return fail(out, "Ce fichier n'est pas un .exe valide (signature MZ absente).");
     uint32_t pe = *(uint32_t *)(d + 0x3C);
-    if (pe + 24 > f->size || memcmp(d + pe, "PE\0\0", 4)) return fail(out, "En-tête PE introuvable.");
+    if (!dans(pe, 24, f->size) || memcmp(d + pe, "PE\0\0", 4)) return fail(out, "En-tête PE introuvable.");
     coff_t *coff = (coff_t *)(d + pe + 4);
     if (coff->machine != 0x14C) return fail(out, "Seuls les programmes Windows 32 bits (x86) sont pris en charge pour l'instant.");
     opt32_t *opt = (opt32_t *)(coff + 1);
+    uint32_t avant_dirs = sizeof(opt32_t) - sizeof opt->dirs;
+    if (coff->opt_size < avant_dirs
+        || !dans(pe + 24, coff->opt_size + coff->nsections * sizeof(section_t), f->size))
+        return fail(out, "En-têtes du .exe tronqués.");
     if (opt->magic != 0x10B) return fail(out, "Format PE32+ (64 bits) pas encore pris en charge.");
     section_t *sec = (section_t *)((uint8_t *)opt + coff->opt_size);
 
     /* 1. projection en mémoire */
-    uint8_t *raw = kcalloc(opt->image_size + 4096);
+    uint32_t taille = opt->image_size;
+    uint32_t ndirs = opt->ndirs < 16 ? opt->ndirs : 16;
+    if (!taille || taille > IMAGE_MAX || opt->entry >= taille || ndirs * 8 > coff->opt_size - avant_dirs)
+        return fail(out, "En-têtes du .exe incohérents.");
+    uint8_t *raw = kcalloc(taille + 4096);
     if (!raw) return fail(out, "Mémoire insuffisante.");
     image = (uint8_t *)(((uintptr_t)raw + 4095) & ~4095u);
-    memcpy(image, d, opt->headers_size < f->size ? opt->headers_size : f->size);
+    uint32_t entetes = opt->headers_size < f->size ? opt->headers_size : f->size;
+    memcpy(image, d, entetes < taille ? entetes : taille);
     for (int i = 0; i < coff->nsections; i++) {
         uint32_t n = sec[i].raw_size < sec[i].vsize || !sec[i].vsize ? sec[i].raw_size : sec[i].vsize;
-        if (sec[i].raw_ptr + n > f->size) n = f->size > sec[i].raw_ptr ? f->size - sec[i].raw_ptr : 0;
+        if (!dans(sec[i].raw_ptr, n, f->size)) n = f->size > sec[i].raw_ptr ? f->size - sec[i].raw_ptr : 0;
+        if (!dans(sec[i].vaddr, n, taille)) goto invalide;
         memcpy(image + sec[i].vaddr, d + sec[i].raw_ptr, n);
     }
 
     /* 2. relocalisation */
     uint32_t delta = (uint32_t)image - opt->image_base;
     if (delta) {
-        if (opt->ndirs <= 5 || !opt->dirs[5].size) { kfree(raw); return fail(out, "Ce .exe ne contient pas de table de relocalisation."); }
-        uint8_t *p = image + opt->dirs[5].rva, *end = p + opt->dirs[5].size;
-        while (p < end) {
-            uint32_t page = ((uint32_t *)p)[0], size = ((uint32_t *)p)[1];
+        if (ndirs <= 5 || !opt->dirs[5].size) { kfree(raw); return fail(out, "Ce .exe ne contient pas de table de relocalisation."); }
+        if (!dans(opt->dirs[5].rva, opt->dirs[5].size, taille)) goto invalide;
+        uint32_t pos = opt->dirs[5].rva, fin = pos + opt->dirs[5].size;
+        while (fin - pos >= 8) {
+            uint32_t page = *(uint32_t *)(image + pos), size = *(uint32_t *)(image + pos + 4);
             if (!size) break;
-            uint16_t *e = (uint16_t *)(p + 8);
+            if (size < 8 || size > fin - pos) goto invalide;
+            uint16_t *e = (uint16_t *)(image + pos + 8);
             for (uint32_t i = 0; i < (size - 8) / 2; i++) {
-                int type = e[i] >> 12;
-                if (type == 3) *(uint32_t *)(image + page + (e[i] & 0xFFF)) += delta;
+                if (e[i] >> 12 != 3) continue;
+                if (!dans(page, (e[i] & 0xFFF) + 4, taille)) goto invalide;
+                *(uint32_t *)(image + page + (e[i] & 0xFFF)) += delta;
             }
-            p += size;
+            pos += size;
         }
     }
 
     /* 3. résolution des imports vers notre couche Win32 */
     int missing = 0;
     int mlen = snprintf(msg, sizeof msg, "Fonctions Windows pas encore disponibles dans BTOS :\n");
-    if (opt->ndirs > 1 && opt->dirs[1].size) {
-        for (import_desc_t *imp = (import_desc_t *)(image + opt->dirs[1].rva); imp->name; imp++) {
+    if (ndirs > 1 && opt->dirs[1].size) {
+        for (uint32_t pos = opt->dirs[1].rva; ; pos += sizeof(import_desc_t)) {
+            if (!dans(pos, sizeof(import_desc_t), taille)) goto invalide;
+            import_desc_t *imp = (import_desc_t *)(image + pos);
+            if (!imp->name) break;
+            if (!chaine_ok(imp->name, taille)) goto invalide;
             const char *dll = (const char *)image + imp->name;
-            uint32_t *names = (uint32_t *)(image + (imp->orig_thunk ? imp->orig_thunk : imp->thunk));
-            uint32_t *iat = (uint32_t *)(image + imp->thunk);
-            for (int i = 0; names[i]; i++) {
+            uint32_t orig = imp->orig_thunk ? imp->orig_thunk : imp->thunk, thunk = imp->thunk;
+            for (uint32_t i = 0; ; i++) {
+                if (!dans(orig, (i + 1) * 4, taille) || !dans(thunk, (i + 1) * 4, taille)) goto invalide;
+                uint32_t *names = (uint32_t *)(image + orig);
+                uint32_t *iat = (uint32_t *)(image + thunk);
+                if (!names[i]) break;
                 void *fn = 0;
                 const char *name = "(ordinal)";
-                if (!(names[i] & 0x80000000u)) { name = (const char *)image + names[i] + 2; fn = resolve(dll, name); }
+                if (!(names[i] & 0x80000000u)) {
+                    if (names[i] > taille - 2 || !chaine_ok(names[i] + 2, taille)) goto invalide;
+                    name = (const char *)image + names[i] + 2;
+                    fn = resolve(dll, name);
+                }
                 if (!fn) {
                     if (missing < 8 && mlen < (int)sizeof msg - 80)
                         mlen += snprintf(msg + mlen, sizeof msg - mlen, "  %s ! %s\n", dll, name);
@@ -265,6 +304,10 @@ int pe_run(const char *path, window_t *out) {
         if (!out) term_write(console, "\x1b" "p", 2);   /* réaffiche l'invite */
     }
     return exit_code;
+
+invalide:
+    kfree(raw);
+    return fail(out, "Ce .exe est abîmé : une adresse sort de l'image.");
 }
 
 bool pe_running(void) { return running; }
