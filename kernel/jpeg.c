@@ -117,7 +117,7 @@ static void idct(int *in, uint8_t *out, int stride) {
 static bool decode_block(dec_t *d, comp_t *c, uint8_t *out, int stride) {
     int blk[64] = {0};
     int t = decode_huff(d, &d->hdc[c->td]);
-    if (t < 0) return false;
+    if (t < 0 || t > 16) return false;
     int diff = t ? extend(getbits(d, t), t) : 0;
     c->dc += diff;
     blk[0] = c->dc * d->q[c->tq][0];
@@ -179,10 +179,11 @@ uint32_t *jpeg_decode(const uint8_t *data, int len, int *w, int *h) {
         if (m == 0xD9) break;
         int l = u16(d->p + 2);
         const uint8_t *s = d->p + 4, *e = d->p + 2 + l;
-        if (e > d->end) goto done;
+        if (l < 2 || e > d->end) goto done;        /* longueur annoncée incohérente */
         if (m == 0xDB) {                                     /* tables de quantification */
             while (s < e) {
                 int pq = *s >> 4, tq = *s & 3; s++;
+                if (e - s < (pq ? 128 : 64)) goto done;
                 for (int i = 0; i < 64; i++) { d->q[tq][i] = pq ? u16(s) : *s; s += pq ? 2 : 1; }
             }
         } else if (m == 0xC4) {                              /* tables de Huffman */
@@ -195,10 +196,12 @@ uint32_t *jpeg_decode(const uint8_t *data, int len, int *w, int *h) {
                 s += n;
             }
         } else if (m == 0xC0 || m == 0xC1) {                 /* début d'image (baseline) */
+            if (d->w || e - s < 6) goto done;                 /* une seule image */
             d->h = u16(s + 1); d->w = u16(s + 3); d->nc = s[5];
             if (d->nc != 1 && d->nc != 3) goto done;
             if (d->w <= 0 || d->h <= 0 || d->w > 4096 || d->h > 4096) goto done;
             s += 6;
+            if (e - s < 3 * d->nc) goto done;
             for (int i = 0; i < d->nc; i++, s += 3) {
                 d->c[i].id = s[0]; d->c[i].h = s[1] >> 4; d->c[i].v = s[1] & 15; d->c[i].tq = s[2] & 3;
                 if (!d->c[i].h || !d->c[i].v || d->c[i].h > 2 || d->c[i].v > 2) goto done;
@@ -206,12 +209,13 @@ uint32_t *jpeg_decode(const uint8_t *data, int len, int *w, int *h) {
                 if (d->c[i].v > d->vmax) d->vmax = d->c[i].v;
             }
         } else if (m == 0xC2) { d->progressive = true; goto done; }
-        else if (m == 0xDD) d->restart = u16(s);
+        else if (m == 0xDD) { if (e - s < 2) goto done; d->restart = u16(s); }
         else if (m == 0xDA) {                                /* début des données */
+            if (e - s < 1 || e - s < 1 + 2 * s[0]) goto done;
             int ns = s[0];
             for (int i = 0; i < ns; i++)
                 for (int j = 0; j < d->nc; j++)
-                    if (d->c[j].id == s[1 + 2 * i]) { d->c[j].td = s[2 + 2 * i] >> 4; d->c[j].ta = s[2 + 2 * i] & 3; }
+                    if (d->c[j].id == s[1 + 2 * i]) { d->c[j].td = (s[2 + 2 * i] >> 4) & 3; d->c[j].ta = s[2 + 2 * i] & 3; }
             d->p = e;
             if (!d->w || !decode_scan(d)) goto done;
             break;
