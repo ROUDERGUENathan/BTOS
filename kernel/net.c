@@ -257,17 +257,21 @@ static int dhcp_build(dhcp_t *d, int type, uint32_t req_ip, uint32_t server) {
     return sizeof *d - sizeof d->opts + (o - d->opts);
 }
 
+/* Les réponses viennent du réseau : chaque taille lue est vérifiée. */
 static int dhcp_parse(dhcp_t *d, int len, uint32_t *mask, uint32_t *router, uint32_t *dns, uint32_t *server) {
     int type = 0;
     uint8_t *o = d->opts, *end = (uint8_t *)d + len;
     while (o < end && *o != 255) {
         if (*o == 0) { o++; continue; }
+        if (end - o < 2 || end - o - 2 < o[1]) break;     /* option tronquée */
         int t = o[0], l = o[1]; uint8_t *v = o + 2;
-        if (t == 53) type = v[0];
-        if (t == 1) memcpy(mask, v, 4);
-        if (t == 3) memcpy(router, v, 4);
-        if (t == 6) memcpy(dns, v, 4);
-        if (t == 54) memcpy(server, v, 4);
+        if (t == 53 && l >= 1) type = v[0];
+        if (l >= 4) {
+            if (t == 1) memcpy(mask, v, 4);
+            if (t == 3) memcpy(router, v, 4);
+            if (t == 6) memcpy(dns, v, 4);
+            if (t == 54) memcpy(server, v, 4);
+        }
         o += 2 + l;
     }
     return type;
@@ -296,6 +300,25 @@ bool net_dhcp(void) {
 }
 
 /* ---------------------------------------------------------------- DNS */
+/* Cherche la première adresse IPv4 dans une réponse DNS de « len » octets. */
+static bool dns_lire(const uint8_t *r, int len, uint16_t id, uint32_t *ip) {
+    if (len < 12 || r[0] != (id >> 8) || r[1] != (id & 255)) return false;
+    int an = (r[6] << 8) | r[7], off = 12;
+    while (off < len && r[off]) off += r[off] + 1;        /* saute la question */
+    off += 5;
+    for (int i = 0; i < an && off < len; i++) {
+        if ((r[off] & 0xC0) == 0xC0) off += 2;
+        else { while (off < len && r[off]) off += r[off] + 1; off++; }
+        if (off + 10 > len) break;
+        int type = (r[off] << 8) | r[off + 1], rdl = (r[off + 8] << 8) | r[off + 9];
+        off += 10;
+        if (off + rdl > len) break;
+        if (type == 1 && rdl == 4) { memcpy(ip, r + off, 4); return true; }
+        off += rdl;
+    }
+    return false;
+}
+
 bool dns_resolve(const char *host, uint32_t *ip) {
     if (ip_parse(host, ip)) return true;
     if (!net.configured) return false;
@@ -316,22 +339,12 @@ bool dns_resolve(const char *host, uint32_t *ip) {
         udp_send(net.dns, 5353 + tries, 53, q, n);
         int len = udp_wait(5353 + tries, 1500);
         if (len < 12) continue;
-        uint8_t *r = udp_buf;
-        int an = (r[6] << 8) | r[7], off = 12;
-        while (off < len && r[off]) off += r[off] + 1;          /* saute la question */
-        off += 5;
-        for (int i = 0; i < an && off + 12 <= len; i++) {
-            if ((r[off] & 0xC0) == 0xC0) off += 2; else { while (off < len && r[off]) off += r[off] + 1; off++; }
-            int type = (r[off] << 8) | r[off + 1], rdl = (r[off + 8] << 8) | r[off + 9];
-            off += 10;
-            if (type == 1 && rdl == 4) {
-                memcpy(ip, r + off, 4);
-                if (nc < 16) { strncpy(cache[nc].name, host, 64); cache[nc++].ip = *ip; }
-                return true;
-            }
-            off += rdl;
+        if (!dns_lire(udp_buf, len, id, ip)) return false;
+        if (nc < 16 && strlen(host) < sizeof cache[0].name) {   /* nom complet seulement */
+            strcpy(cache[nc].name, host);
+            cache[nc++].ip = *ip;
         }
-        return false;
+        return true;
     }
     return false;
 }
@@ -596,6 +609,34 @@ static bool header(const char *hdrs, const char *name, char *out, int max) {
     return false;
 }
 
+/* Décode le « chunked » sur place ; renvoie la taille obtenue. Une réponse
+ * coupée ou mensongère donne ce qui a été reçu, sans sortir du tampon. */
+static int dechunk(uint8_t *body, int blen) {
+    uint8_t *src = body, *end = body + blen, *dst = body;
+    while (src < end) {
+        int sz = 0;
+        while (src < end && *src != '\r') {
+            int c = *src++, v = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
+            if (v < 0) { while (src < end && *src != '\r') src++; break; }
+            if (sz <= blen) sz = sz * 16 + v;              /* au-delà : inutile, et ça déborderait */
+        }
+        if (end - src < 2) break;                         /* plus de données après la taille */
+        src += 2;
+        if (sz <= 0) break;
+        if (sz > end - src) {                             /* dernier morceau tronqué */
+            memmove(dst, src, end - src);
+            dst += end - src;
+            break;
+        }
+        memmove(dst, src, sz);
+        dst += sz;
+        src += sz;
+        if (end - src < 2) break;
+        src += 2;
+    }
+    return dst - body;
+}
+
 static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 int http_wait_ms;                     /* silence toléré en HTTP (ms) ; 0 = 8 s par défaut */
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
@@ -637,22 +678,9 @@ static bool http_get_slot(const char *host, uint16_t port, const char *path, boo
     char te[32] = "";
     header(hdrs, "Transfer-Encoding:", te, sizeof te);
     uint8_t *body = buf + he + 4; int blen = len - he - 4;
-    if (!stricmp(te, "chunked")) {                       /* décodage du « chunked » sur place */
-        uint8_t *src = body, *end = body + blen, *dst = body;
-        while (src < end) {
-            int sz = 0;
-            while (src < end && *src != '\r') {
-                int c = *src++, v = c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
-                if (v < 0) { while (src < end && *src != '\r') src++; break; }
-                sz = sz * 16 + v;
-            }
-            src += 2;
-            if (sz <= 0 || src + sz > end) { if (sz > 0) { memmove(dst, src, end - src); dst += end - src; } break; }
-            memmove(dst, src, sz); dst += sz; src += sz + 2;
-        }
-        blen = dst - body;
-    }
+    if (!stricmp(te, "chunked")) blen = dechunk(body, blen);
     r->body = kmalloc(blen + 1);
+    if (!r->body) { kfree(buf); strcpy(r->error, "Page trop grande pour la mémoire."); return false; }
     memcpy(r->body, body, blen);
     r->body[blen] = 0;
     r->len = blen;

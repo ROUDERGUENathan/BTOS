@@ -118,6 +118,37 @@ static void cert_subject(const uint8_t *c, int len) {
         }
 }
 
+/* ---------------------------------------------------------------- messages du serveur */
+/* ServerHello : renvoie false si le message est tronqué ou incohérent.
+ * « cle » reste nul si le serveur ne propose pas de clé X25519. */
+static bool lire_server_hello(const uint8_t *m, int ml, int *suite, int *ver, const uint8_t **cle) {
+    *ver = 0x0303; *cle = 0;
+    int p = 2 + 32;                                      /* version, aléa */
+    if (ml < p + 1) return false;
+    p += 1 + m[p];                                       /* identifiant de session */
+    if (ml < p + 5) return false;
+    *suite = (m[p] << 8) | m[p + 1]; p += 3;
+    int fin = p + 2 + ((m[p] << 8) | m[p + 1]); p += 2;
+    if (fin > ml) return false;
+    while (p + 4 <= fin) {
+        int et = (m[p] << 8) | m[p + 1], elen = (m[p + 2] << 8) | m[p + 3];
+        if (elen > fin - p - 4) return false;
+        if (et == 0x2b && elen >= 2) *ver = (m[p + 4] << 8) | m[p + 5];
+        if (et == 0x33 && elen >= 36 && m[p + 4] == 0 && m[p + 5] == 0x1d) *cle = m + p + 8;
+        p += 4 + elen;
+    }
+    return true;
+}
+
+/* Certificate : on lit le nom du site dans le premier certificat. */
+static void lire_certificat(const uint8_t *m, int ml) {
+    if (ml < 1) return;
+    int p = 1 + m[0] + 3;
+    if (ml < p + 3) return;
+    int cl = (m[p] << 16) | (m[p + 1] << 8) | m[p + 2];
+    if (cl <= ml - p - 3) cert_subject(m + p + 3, cl);
+}
+
 /* ---------------------------------------------------------------- poignée de main */
 #define FAIL(...) do { snprintf(err, errlen, __VA_ARGS__); return false; } while (0)
 
@@ -189,17 +220,9 @@ bool tls_handshake(const char *host, char *err, int errlen) {
                 if (mt != 2) FAIL("Réponse inattendue du serveur.");
                 static const uint8_t hrr[32] = { 0xCF,0x21,0xAD,0x74,0xE5,0x9A,0x61,0x11,0xBE,0x1D,0x8C,0x02,0x1E,0x65,0xB8,0x91,
                                                  0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C };
-                if (!memcmp(m + 2, hrr, 32)) FAIL("Le serveur demande un autre type d'échange de clés (pas encore pris en charge).");
-                int p = 2 + 32; p += 1 + m[p];
-                int suite = (m[p] << 8) | m[p + 1]; p += 3;
-                int el = (m[p] << 8) | m[p + 1]; p += 2;
-                int ver = 0x0303; const uint8_t *key = 0;
-                for (int e = p; e + 4 <= p + el;) {
-                    int et = (m[e] << 8) | m[e + 1], elen = (m[e + 2] << 8) | m[e + 3];
-                    if (et == 0x2b) ver = (m[e + 4] << 8) | m[e + 5];
-                    if (et == 0x33 && elen >= 36 && m[e + 4] == 0 && m[e + 5] == 0x1d) key = m + e + 8;
-                    e += 4 + elen;
-                }
+                if (ml >= 34 && !memcmp(m + 2, hrr, 32)) FAIL("Le serveur demande un autre type d'échange de clés (pas encore pris en charge).");
+                int suite, ver; const uint8_t *key;
+                if (!lire_server_hello(m, ml, &suite, &ver, &key)) FAIL("Réponse du serveur mal formée.");
                 if (ver != 0x0304) FAIL("Ce site utilise une ancienne version du chiffrement (TLS 1.2), pas encore prise en charge.");
                 if (!key) FAIL("Échange de clés X25519 refusé par le serveur.");
                 if (suite == 0x1301) { T.suite = AEAD_AES128_GCM; strcpy(tls_info.cipher, "TLS 1.3, AES-128-GCM"); }
@@ -224,11 +247,7 @@ bool tls_handshake(const char *host, char *err, int errlen) {
                 continue;
             }
 
-            if (mt == 11 && ml > 10) {                        /* Certificate : on lit le nom du site */
-                int p = 1 + m[0] + 3;
-                int cl = (m[p] << 16) | (m[p + 1] << 8) | m[p + 2];
-                if (p + 3 + cl <= ml) cert_subject(m + p + 3, cl);
-            }
+            if (mt == 11) lire_certificat(m, ml);        /* nom du site */
             if (mt == 20) {                                   /* Finished du serveur */
                 uint8_t fk[32], expect[32], h[32];
                 hkdf_expand_label(s_hs, "finished", 0, 0, fk, 32);
