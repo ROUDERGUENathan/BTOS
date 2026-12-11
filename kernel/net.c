@@ -173,8 +173,10 @@ static bool ip_send(uint32_t dst, uint8_t proto, const void *payload, int len) {
 static volatile bool ping_got; static uint16_t ping_seq;
 
 static void icmp_in(ip_t *ip, icmp_t *ic, int len) {
+    if (len < (int)sizeof *ic) return;                   /* paquet tronqué */
     if (ic->type == 8) {                                 /* on répond aux pings */
         uint8_t buf[1500];
+        if (len > (int)sizeof buf) return;               /* trop gros pour la réponse */
         memcpy(buf, ic, len);
         icmp_t *r = (icmp_t *)buf;
         r->type = 0; r->csum = 0; r->csum = checksum(buf, len, 0);
@@ -212,7 +214,7 @@ static bool udp_send(uint32_t dst, uint16_t sport, uint16_t dport, const void *d
 static void udp_in(udp_t *u, int len) {
     if (ntohs(u->dport) != udp_port || udp_len) return;
     int n = ntohs(u->len) - sizeof *u;
-    if (n < 0 || n > len - (int)sizeof *u) return;
+    if (n < 0 || n > len - (int)sizeof *u || n > (int)sizeof udp_buf) return;
     memcpy(udp_buf, u + 1, n);
     udp_len = n;
 }
@@ -416,8 +418,10 @@ static void tcp_in_one(ip_t *ip, tcp_t *t, int len) {
                 int nc = tc.cap * 2; while (nc < tc.len + dl) nc *= 2;
                 if (nc > tc.max) nc = tc.max;
                 uint8_t *nb = kmalloc(nc + 1);
-                memcpy(nb, tc.buf, tc.len); kfree(tc.buf);
-                tc.buf = nb; tc.cap = nc;
+                if (nb) {                                /* sinon on garde l'ancien tampon */
+                    memcpy(nb, tc.buf, tc.len); kfree(tc.buf);
+                    tc.buf = nb; tc.cap = nc;
+                }
             }
             int n = tc.len + dl <= tc.cap ? dl : tc.cap - tc.len;
             memcpy(tc.buf + tc.len, data, n);

@@ -275,6 +275,7 @@ bool tls_write(const void *data, int len) { return send_record(23, data, len); }
 int tls_read_all(uint8_t **out, int max, int timeout_ms) {
     int cap = 65536, len = 0;
     uint8_t *buf = kmalloc(cap + 1);
+    if (!buf) { *out = 0; return 0; }
     for (;;) {
         uint8_t *d; int n;
         int type = read_record(&d, &n, timeout_ms);
@@ -286,6 +287,7 @@ int tls_read_all(uint8_t **out, int max, int timeout_ms) {
             if (cap >= max) break;
             int nc = cap * 2; while (nc < len + n) nc *= 2;
             uint8_t *nb = kmalloc(nc + 1);
+            if (!nb) break;                                 /* on garde ce qui est déjà reçu */
             memcpy(nb, buf, len); kfree(buf);
             buf = nb; cap = nc;
         }
