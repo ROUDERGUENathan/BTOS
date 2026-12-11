@@ -641,9 +641,19 @@ static int dechunk(uint8_t *body, int blen) {
 static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r);
 int http_wait_ms;                     /* silence toléré en HTTP (ms) ; 0 = 8 s par défaut */
 bool http_get(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
+    /* Une seule connexion et un seul état TLS pour les pages. L'interface reste
+     * active pendant les attentes : une seconde requête écraserait la première. */
+    static bool occupe;
+    if (occupe) {
+        memset(r, 0, sizeof *r);
+        strcpy(r->error, "Une autre page est en cours de chargement : réessayez dans un instant.");
+        return false;
+    }
+    occupe = true;
     int prev = tcp_use(0);                       /* le navigateur utilise toujours la connexion 0 */
     bool ok = http_get_slot(host, port, path, https, r);
     tcp_use(prev);
+    occupe = false;
     return ok;
 }
 static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
