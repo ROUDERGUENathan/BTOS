@@ -28,6 +28,18 @@ static const uint8_t *chercher_rsdp(uint32_t debut, uint32_t fin) {
     return 0;
 }
 
+/* zones « ACPI » de la carte mémoire : de la mémoire ordinaire, qu'on peut parcourir sans risque */
+#define NZONES 8
+static struct { uint32_t debut, fin; } zones[NZONES];
+static int nzones;
+
+void acpi_zone(uint64_t debut, uint64_t taille) {
+    if (nzones >= NZONES || !taille || taille > 0x4000000 || debut + taille > 0xFFFFFFFFull) return;
+    zones[nzones].debut = ((uint32_t)debut + 15) & ~15u;
+    zones[nzones].fin = (uint32_t)(debut + taille);
+    nzones++;
+}
+
 static const uint8_t *table(uint32_t adresse, const char *nom) {
     if (!adresse) return 0;
     const uint8_t *t = (const uint8_t *)(uintptr_t)adresse;
@@ -42,6 +54,7 @@ static const uint8_t *fadt(const uint8_t **rsdt_out) {
     ebda <<= 4;
     const uint8_t *r = ebda >= 0x80000 && ebda < 0xA0000 ? chercher_rsdp(ebda, ebda + 1024) : 0;
     if (!r) r = chercher_rsdp(0xE0000, 0x100000);
+    for (int i = 0; !r && i < nzones; i++) r = chercher_rsdp(zones[i].debut, zones[i].fin);   /* UEFI */
     if (!r) return 0;
     const uint8_t *rsdt = table(g32(r + 16), "RSDT");
     if (!rsdt) return 0;
