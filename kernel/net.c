@@ -2,6 +2,7 @@
  * Pilotes : Realtek RTL8139 (ici) et Intel PRO/1000 (e1000.c).
  * Protocoles : Ethernet, ARP, IPv4, ICMP (ping), UDP, DHCP, DNS, TCP (client), HTTP/1.1. */
 #include "net.h"
+#include "inflate.h"
 #include "tls.h"
 #include "e1000.h"
 
@@ -656,6 +657,7 @@ bool http_get(const char *host, uint16_t port, const char *path, bool https, htt
     occupe = false;
     return ok;
 }
+#define HTTP_PAGE_MAX (8 << 20)        /* taille maximale d'une page une fois décompressée */
 static bool http_get_slot(const char *host, uint16_t port, const char *path, bool https, http_resp_t *r) {
     memset(r, 0, sizeof *r);
     uint32_t ip;
@@ -672,7 +674,7 @@ static bool http_get_slot(const char *host, uint16_t port, const char *path, boo
     int n = snprintf(req, sizeof req,
         "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\n"
         "Accept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8\r\n"
-        "Accept-Encoding: identity\r\nAccept-Language: fr-FR,fr;q=0.9,en;q=0.7\r\n%sConnection: close\r\n\r\n",
+        "Accept-Encoding: gzip\r\nAccept-Language: fr-FR,fr;q=0.9,en;q=0.7\r\n%sConnection: close\r\n\r\n",
         path, hostport, http_ua && http_ua[0] ? http_ua : "Mozilla/5.0 (compatible; BTOS-Navigateur/0.5)", cookie);
     bool sent = https ? tls_write(req, n) : tcp_send(req, n);
     if (!sent) { strcpy(r->error, "Connexion interrompue."); tcp_close(); return false; }
@@ -691,9 +693,19 @@ static bool http_get_slot(const char *host, uint16_t port, const char *path, boo
     header(hdrs, "Transfer-Encoding:", te, sizeof te);
     uint8_t *body = buf + he + 4; int blen = len - he - 4;
     if (!stricmp(te, "chunked")) blen = dechunk(body, blen);
+    char ce[32] = "";
+    header(hdrs, "Content-Encoding:", ce, sizeof ce);
+    uint8_t *clair = 0;
+    if (blen > 0 && (!stricmp(ce, "gzip") || !stricmp(ce, "x-gzip"))) {        /* page compressée */
+        int n2 = 0;
+        clair = gzip_inflate(body, blen, &n2, HTTP_PAGE_MAX);   /* la limite arrête les « bombes » */
+        if (!clair) { kfree(buf); strcpy(r->error, "Page compressée illisible ou trop grande."); return false; }
+        body = clair; blen = n2;
+    }
     r->body = kmalloc(blen + 1);
-    if (!r->body) { kfree(buf); strcpy(r->error, "Page trop grande pour la mémoire."); return false; }
+    if (!r->body) { if (clair) kfree(clair); kfree(buf); strcpy(r->error, "Page trop grande pour la mémoire."); return false; }
     memcpy(r->body, body, blen);
+    if (clair) kfree(clair);
     r->body[blen] = 0;
     r->len = blen;
     kfree(buf);
