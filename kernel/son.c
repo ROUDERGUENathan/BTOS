@@ -3,6 +3,7 @@
  * Pas de pagination dans le noyau : les adresses données à la carte sont physiques. */
 #include "kernel.h"
 #include "son.h"
+#include "son_hda.h"
 
 /* registres du mixeur (BAR0) */
 #define NAM_RESET   0x00
@@ -31,7 +32,7 @@
 typedef struct { uint32_t adresse; uint16_t echantillons, drapeaux; } __attribute__((packed)) desc_t;
 
 static uint16_t nam, nabm;
-static bool present, a_vra, lance;
+static bool present, a_vra, lance, hd;            /* hd : carte HD Audio (son_hda.c) */
 static desc_t *liste;
 static int16_t *tampons;                 /* NBUF tampons de TRAMES_BUF trames stéréo */
 static uint32_t longueur[NBUF];          /* trames placées dans chaque tampon */
@@ -82,7 +83,11 @@ static void vider(void) {
 }
 
 int snd_init(void) {
-    if (!trouver()) return 0;
+    if (!trouver()) {                                       /* pas d'AC97 : PC plus récent */
+        if (!hda_init()) return 0;
+        hd = present = true;
+        return 2;
+    }
     liste = kcalloc(NBUF * sizeof *liste);
     tampons = kmalloc(NBUF * TRAMES_BUF * 4);
     if (!liste || !tampons) return 0;
@@ -101,6 +106,7 @@ int snd_init(void) {
 }
 
 uint32_t snd_set_rate(uint32_t hz) {
+    if (hd) return hda_set_rate(hz);
     if (!present) return 0;
     vider();
     if (!a_vra) return 48000;
@@ -134,6 +140,7 @@ static uint32_t entamees(void) {
 }
 
 uint32_t snd_push(const int16_t *pcm, uint32_t trames) {
+    if (hd) return hda_push(pcm, trames);
     if (!present) return trames;
     actualiser();
     uint32_t pris = 0;
@@ -156,6 +163,7 @@ uint32_t snd_push(const int16_t *pcm, uint32_t trames) {
 }
 
 uint32_t snd_queued_frames(void) {
+    if (hd) return hda_queued_frames();
     if (!present) return 0;
     actualiser();
     uint32_t total = 0;
@@ -165,6 +173,7 @@ uint32_t snd_queued_frames(void) {
 }
 
 uint32_t snd_played_frames(void) {
+    if (hd) return hda_played_frames();
     if (!present) return 0;
     actualiser();
     uint32_t position = jouees + entamees();
@@ -173,7 +182,8 @@ uint32_t snd_played_frames(void) {
 }
 
 void snd_stop(void) {
-    if (present) vider();
+    if (hd) hda_stop();
+    else if (present) vider();
 }
 
 int snd_present(void) { return present; }
@@ -181,6 +191,7 @@ int snd_volume(void) { return volume; }
 
 void snd_set_volume(int pourcent) {
     volume = pourcent < 0 ? 0 : pourcent > 100 ? 100 : pourcent;
+    if (hd) { hda_set_volume(volume); return; }
     if (!present) return;
     int attenuation = (100 - volume) * 31 / 100;            /* pas de 1,5 dB */
     outw(nam + NAM_MAITRE, volume ? (attenuation << 8) | attenuation : 0x8000);
