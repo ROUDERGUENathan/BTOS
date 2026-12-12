@@ -190,6 +190,11 @@ typedef struct {
     bool link_css, no_ul;
     uint32_t inline_bg, cur_bg; int inline_rad;
     int box, mb, pb;                /* run du fond (ou -1), marge et retrait du bas */
+    /* conteneur en colonnes (rangée flex ou grille) */
+    int ncols, col, rang_y, rang_bas, cg, cd;       /* rangée en cours ; bords du contenu */
+    short cx[CSS_MAX_COLS], cw[CSS_MAX_COLS];
+    int ecart;
+    int occupe;                     /* cet élément est posé dans une colonne : nombre de colonnes prises (0 : non) */
 } frame_t;
 
 typedef struct {
@@ -504,6 +509,7 @@ static void pop_frame(lay_t *L) {
     flush_word(L);
     if (f->blocky) {
         newline(L, false);
+        if (f->ncols && f->rang_bas > L->y) L->y = f->rang_bas;          /* la plus haute colonne fait la hauteur */
         L->y += f->pb;
         if (f->box >= 0) b->runs[f->box].h = L->y - b->runs[f->box].y;
         if (f->pb || f->box >= 0) L->gap = 0;
@@ -517,7 +523,15 @@ static void pop_frame(lay_t *L) {
     int mb = f->blocky ? f->mb : -1;
     L->depth--;
     L->st = L->depth ? &L->fr[L->depth - 1].st : &L->root;
+    int occupe = f->occupe;
     if (mb >= 0) vgap(L, mb);
+    if (occupe && L->depth) {                       /* colonne terminée : on revient aux bords du conteneur */
+        frame_t *par = &L->fr[L->depth - 1];
+        if (L->y > par->rang_bas) par->rang_bas = L->y;
+        par->col += occupe;
+        L->left = par->cg; L->right = par->cd; L->indent = 0; L->x = L->left;
+        L->y = par->rang_bas; L->gap = 0;
+    }
 }
 
 /* ferme jusqu'à l'élément « name » (sauf si l'on rencontre d'abord l'un des « stops ») */
@@ -586,6 +600,118 @@ static void poser_champ(lay_t *L, const char *tag, int tlen, const char *type, i
     r->x = L->x; r->y = L->y; r->w = w; r->h = 28; r->font = F_FIELD; r->off = i; r->len = 0; r->link = -1;
     L->x += w;
     L->line_empty = false; L->space = true; L->gap = 0;
+}
+
+/* Une rangée flex contient-elle de vraies colonnes (du texte, des images), ou seulement quelques mots côte à
+ * côte (un menu) ? On regarde ses enfants directs, en ignorant ceux que le style masque. */
+typedef struct { int n; int fixe[CSS_MAX_COLS], grow[CSS_MAX_COLS]; int gros; } enfants_t;
+
+static void compter_enfants(lay_t *L, const css_sheet_t *sheet, const char *p, const char *end, int largeur,
+                            const css_style_t *conteneur, enfants_t *e) {
+    memset(e, 0, sizeof *e);
+    int prof = 0, texte = 0, compte = -1;
+    if (L->depth >= MAXD - 1) return;            /* les enfants sont posés au cran L->depth, juste sous le conteneur */
+    const char *lim = end - p > 60000 ? p + 60000 : end;          /* les très gros blocs suffisent à décider */
+    while (p < lim) {
+        if (*p != '<') { if ((uint8_t)*p > ' ' && compte >= 0) texte++; p++; continue; }
+        if (lim - p > 4 && !strncmp(p, "<!--", 4)) { p += 4; while (p + 3 <= lim && strncmp(p, "-->", 3)) p++; p += 3; continue; }
+        const char *s = p + 1;
+        bool fin = *s == '/';
+        if (fin) s++;
+        char nom[16]; int n = 0;
+        while (s < lim && (is_alnum(*s) || *s == '-') && n < 15) { char c = *s++; nom[n++] = c >= 'A' && c <= 'Z' ? c + 32 : c; }
+        nom[n] = 0;
+        while (s < lim && (is_alnum(*s) || *s == '-')) s++;
+        const char *tag = s;
+        char q = 0;
+        while (s < lim && (q || *s != '>')) { if (*s == '"' || *s == '\'') q = q == *s ? 0 : (q ? q : *s); s++; }
+        int tlen = (int)(s - tag);
+        p = s < lim ? s + 1 : lim;
+        if (!n) continue;
+        if (!fin && (is(nom, "script") || is(nom, "style") || is(nom, "template") || is(nom, "svg") || is(nom, "noscript"))) {
+            const char *apres = skip_elem(p, end, nom);
+            p = apres ? apres : lim;
+            continue;
+        }
+        bool vide = in_list(nom, void_tags) || (tlen && tag[tlen - 1] == '/');
+        if (fin) {
+            if (!prof) break;                                     /* fin du conteneur */
+            prof--;
+            if (!prof && compte >= 0) { if (texte > 50) e->gros++; compte = -1; }
+            continue;
+        }
+        if (compte >= 0 && is(nom, "img")) texte += 40;
+        if (!prof) {                                              /* un enfant direct : est-il visible ? */
+            char id[64] = "", cls[300] = "", sty[200] = "";
+            attr(tag, tlen, "id", id, sizeof id);
+            attr(tag, tlen, "class", cls, sizeof cls);
+            attr(tag, tlen, "style", sty, sizeof sty);
+            css_style_t st;
+            css_node(&L->nodes[L->depth], nom, id, cls);
+            css_node_attrs(&L->nodes[L->depth], tag, tlen);
+            css_compute(sheet, L->nodes, L->depth, sty, conteneur, largeur, L->vw, &st);
+            bool cache = st.hide || st.invisible || st.hors_flux || has_flag(tag, tlen, "hidden") || is(nom, "input")
+                         || is(nom, "br") || is(nom, "meta") || is(nom, "link");
+            if (!cache) {
+                if (e->n < CSS_MAX_COLS) {
+                    e->fixe[e->n] = st.basis > 0 ? st.basis : st.width > 0 ? st.width : 0;
+                    e->grow[e->n] = st.grow;
+                }
+                compte = e->n++;
+                texte = 0;
+                if (vide) { if (is(nom, "img")) e->gros++; compte = -1; }
+            }
+        }
+        if (!vide) prof++;
+    }
+}
+
+/* choisit les colonnes d'un conteneur qui vient d'être ouvert (f->ncols = 0 : pas de colonnes) */
+static void preparer_colonnes(lay_t *L, const css_sheet_t *sheet, frame_t *f, const char *p, const char *end) {
+    int W = L->right - L->left, n = 0, px[CSS_MAX_COLS], part[CSS_MAX_COLS];
+    int ecart = f->st.gap ? f->st.gap : 12;
+    if (W < 300) return;
+    if (f->st.display == CSS_D_GRID) {
+        n = f->st.grid_n;
+        for (int i = 0; i < n; i++) { px[i] = f->st.grid_px[i]; part[i] = f->st.grid_fr[i]; }
+    } else {
+        if (f->st.display != CSS_D_FLEX || f->st.flex_col) return;
+        enfants_t e;
+        compter_enfants(L, sheet, p, end, W, &f->st, &e);
+        if (e.n < 2 || e.gros < 1) return;                    /* un menu : on le laisse en ligne */
+        if (e.n > CSS_MAX_COLS) {                             /* des cartes qui passent à la ligne */
+            if (!f->st.flex_wrap) return;
+            int base = e.fixe[0] >= 120 ? e.fixe[0] : 240;
+            n = (W + ecart) / (base + ecart);
+            if (n > CSS_MAX_COLS) n = CSS_MAX_COLS;
+            for (int i = 0; i < n; i++) { px[i] = 0; part[i] = 100; }
+        } else {
+            n = e.n;
+            for (int i = 0; i < n; i++) {
+                px[i] = e.fixe[i] > 0 && e.fixe[i] < W ? e.fixe[i] : 0;
+                part[i] = px[i] ? 0 : e.grow[i] ? e.grow[i] * 100 : 100;
+            }
+        }
+    }
+    if (n < 2) return;
+    /* les largeurs fixes d'abord, le reste se partage ; trop étroit : on reste l'un sous l'autre */
+    int libre = W - ecart * (n - 1), parts = 0;
+    for (int i = 0; i < n; i++) { if (px[i]) libre -= px[i]; else parts += part[i] ? part[i] : 100; }
+    if (libre < 0 || (parts && libre < 90)) {
+        if (n > 3) return;
+        libre = W - ecart * (n - 1); parts = 100 * n;
+        for (int i = 0; i < n; i++) { px[i] = 0; part[i] = 100; }
+    }
+    int x = L->left;
+    for (int i = 0; i < n; i++) {
+        int w = px[i] ? px[i] : (int)((long)libre * (part[i] ? part[i] : 100) / parts);
+        if (w < 90) return;
+        f->cx[i] = x; f->cw[i] = w;
+        x += w + ecart;
+    }
+    f->ncols = n; f->col = 0; f->ecart = ecart;
+    f->cg = L->left; f->cd = L->right;
+    f->rang_y = f->rang_bas = L->y;
 }
 
 static void layout(browser_t *b, int width) {
@@ -793,14 +919,31 @@ static void layout(browser_t *b, int width) {
                 && (disp == CSS_D_BLOCK || disp == CSS_D_LIST_ITEM || disp == CSS_D_TABLE || disp == CSS_D_FLEX))
                 disp = CSS_D_INLINE_BLOCK;                   /* éléments d'une rangée flex : côte à côte */
             if (disp == CSS_D_CONTENTS) disp = CSS_D_INLINE;
-            if ((disp == CSS_D_BLOCK || disp == CSS_D_FLEX) && !root_el && (st.bg >> 24) < 16 && empty_elem(p, end, name))
+            bool en_colonne = par && par->ncols && !st.hors_flux && !is(name, "br");
+            if (en_colonne) disp = st.display == CSS_D_GRID ? CSS_D_GRID : st.display == CSS_D_FLEX ? CSS_D_FLEX : CSS_D_BLOCK;
+            if (!en_colonne && (disp == CSS_D_BLOCK || disp == CSS_D_FLEX) && !root_el && (st.bg >> 24) < 16 && empty_elem(p, end, name))
                 disp = CSS_D_INLINE;
             f->disp = disp;
-            f->blocky = disp == CSS_D_BLOCK || disp == CSS_D_FLEX || disp == CSS_D_LIST_ITEM || disp == CSS_D_TABLE || disp == CSS_D_TABLE_ROW;
+            f->blocky = disp == CSS_D_BLOCK || disp == CSS_D_FLEX || disp == CSS_D_GRID || disp == CSS_D_LIST_ITEM || disp == CSS_D_TABLE || disp == CSS_D_TABLE_ROW;
+            f->ncols = 0; f->occupe = 0;
             f->left = L.left; f->right = L.right; f->indent = L.indent; f->link = L.link; f->list_depth = L.list_depth;
             f->link_css = L.link_css; f->no_ul = L.no_ul;
             f->inline_bg = L.inline_bg; f->inline_rad = L.inline_rad; f->cur_bg = L.cur_bg;
             f->box = -1; f->mb = 0; f->pb = 0;
+            if (en_colonne) {                        /* on place l'élément dans la colonne suivante */
+                int prend = st.toute_la_largeur ? par->ncols : 1;
+                newline(&L, false);
+                if (par->col + prend > par->ncols) {
+                    par->col = 0;
+                    par->rang_y = par->rang_bas + par->ecart;
+                    par->rang_bas = par->rang_y;
+                }
+                f->occupe = prend;
+                L.left = par->cx[par->col];
+                L.right = prend == 1 ? L.left + par->cw[par->col] : par->cd;
+                L.indent = 0; L.x = L.left; L.y = par->rang_y; L.gap = 0;
+                f->left = L.left; f->right = L.right; f->indent = 0;
+            }
             L.depth++;
             L.st = &f->st;
             bool has_bg = (st.bg >> 24) >= 16;
@@ -843,6 +986,7 @@ static void layout(browser_t *b, int width) {
                 if (pt) { L.y += pt; L.gap = 0; }
                 L.left = bl + pl; L.right = bl + bw - pr; L.indent = 0; L.x = L.left;
                 if (L.right - L.left < 60) { L.left = f->left; L.right = f->right; L.indent = f->indent; L.x = L.left + L.indent; }
+                preparer_colonnes(&L, sheet, f, p, end);
                 if (list) { if (L.list_depth < 8) L.list_n[L.list_depth] = is(name, "ol") ? 1 : 0; L.list_depth++; }
                 if (disp == CSS_D_LIST_ITEM && !st.list_none) {           /* puce ou numéro */
                     int d = L.list_depth ? L.list_depth - 1 : 0;

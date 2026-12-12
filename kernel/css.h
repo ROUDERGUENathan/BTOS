@@ -8,7 +8,8 @@
 #include <stdbool.h>
 
 enum { CSS_D_INLINE, CSS_D_BLOCK, CSS_D_NONE, CSS_D_INLINE_BLOCK, CSS_D_FLEX, CSS_D_LIST_ITEM,
-       CSS_D_TABLE, CSS_D_TABLE_ROW, CSS_D_TABLE_CELL, CSS_D_CONTENTS };
+       CSS_D_TABLE, CSS_D_TABLE_ROW, CSS_D_TABLE_CELL, CSS_D_CONTENTS, CSS_D_GRID };
+#define CSS_MAX_COLS 6
 
 #define CSS_MAX_CLASSES 12
 /* un élément vu par les sélecteurs (noms réduits à des empreintes) */
@@ -35,6 +36,10 @@ typedef struct {
     bool m_set[4], m_auto[4];
     int width, max_width;                /* -1 = non précisé */
     bool flex_col;
+    /* colonnes : grille (largeur fixe en pixels, ou part « fr ») et rangées flex */
+    int grid_n, grid_px[CSS_MAX_COLS], grid_fr[CSS_MAX_COLS];
+    int gap, grow, basis;                /* basis : -1 = non précisée */
+    bool flex_wrap, toute_la_largeur, hors_flux;
 } css_style_t;
 
 typedef struct css_sheet css_sheet_t;

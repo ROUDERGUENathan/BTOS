@@ -20,7 +20,7 @@ enum {
     P_COLOR, P_BG, P_DISPLAY, P_FSIZE, P_FWEIGHT, P_MONO, P_ALIGN,
     P_MT, P_MR, P_MB, P_ML, P_PT, P_PR, P_PB, P_PL,
     P_WIDTH, P_MAXW, P_HEIGHT, P_LIST, P_DECO, P_VIS, P_WS, P_TT, P_POS, P_CLIP, P_LEFT, P_TOP,
-    P_FLEXDIR, P_RADIUS, P_OVERFLOW, P_COUNT
+    P_FLEXDIR, P_RADIUS, P_OVERFLOW, P_GRIDCOLS, P_FLEXWRAP, P_GAP, P_GROW, P_BASIS, P_SPAN, P_COUNT
 };
 enum { U_NONE, U_PX, U_EM, U_REM, U_PCT, U_VW, U_VH, U_AUTO, U_INHERIT };
 
@@ -76,7 +76,7 @@ static uint32_t hname(const char *s, int n, uint32_t kind, bool fold) {
     for (int i = 0; i < n; i++) { h ^= (uint8_t)(fold ? lc(s[i]) : s[i]); h *= 16777619u; }
     return h ? h : 1;
 }
-enum { K_TAG = 1, K_ID, K_CLS };
+enum { K_TAG = 1, K_ID, K_CLS, K_ATT };
 
 static const char *skip_ws(const char *p, const char *e) {
     for (;;) {
@@ -460,7 +460,7 @@ static void parse_decl(const css_sheet_t *s, dbuf_t *b, const char *name, int nl
     } else if (NAME("display")) {
         static const struct { const char *k; int d; } t[] = {
             {"none",CSS_D_NONE},{"block",CSS_D_BLOCK},{"inline",CSS_D_INLINE},{"inline-block",CSS_D_INLINE_BLOCK},
-            {"flex",CSS_D_FLEX},{"inline-flex",CSS_D_INLINE_BLOCK},{"grid",CSS_D_BLOCK},{"inline-grid",CSS_D_INLINE_BLOCK},
+            {"flex",CSS_D_FLEX},{"inline-flex",CSS_D_INLINE_BLOCK},{"grid",CSS_D_GRID},{"inline-grid",CSS_D_INLINE_BLOCK},
             {"list-item",CSS_D_LIST_ITEM},{"table",CSS_D_TABLE},{"inline-table",CSS_D_INLINE_BLOCK},
             {"table-row",CSS_D_TABLE_ROW},{"table-cell",CSS_D_TABLE_CELL},{"table-row-group",CSS_D_BLOCK},
             {"table-header-group",CSS_D_BLOCK},{"table-footer-group",CSS_D_BLOCK},{"table-caption",CSS_D_BLOCK},
@@ -532,7 +532,30 @@ static void parse_decl(const css_sheet_t *s, dbuf_t *b, const char *name, int nl
     }
     else if (NAME("left") || NAME("inset-inline-start")) push_len(b, P_LEFT, imp, v, n);
     else if (NAME("top") || NAME("inset-block-start")) push_len(b, P_TOP, imp, v, n);
-    else if (NAME("flex-direction") || NAME("flex-flow")) push(b, P_FLEXDIR, imp, U_NONE, kw_has(v, n, "column"));
+    else if (NAME("flex-direction") || NAME("flex-flow")) {
+        push(b, P_FLEXDIR, imp, U_NONE, kw_has(v, n, "column"));
+        if (kw_has(v, n, "wrap")) push(b, P_FLEXWRAP, imp, U_NONE, !kw_has(v, n, "nowrap"));
+    }
+    else if (NAME("flex-wrap")) push(b, P_FLEXWRAP, imp, U_NONE, !kw_has(v, n, "nowrap"));
+    else if (NAME("gap") || NAME("grid-gap") || NAME("column-gap") || NAME("grid-column-gap")) {
+        const char *w[2]; int wl[2];
+        int k = split_words(v, n, w, wl, 2);
+        if (k > 0) push_len(b, P_GAP, imp, w[k - 1], wl[k - 1]);          /* « rangée colonne » */
+    }
+    else if (NAME("grid-template-columns")) push(b, P_GRIDCOLS, imp, U_NONE, pool_add((css_sheet_t *)s, v, n));   /* la réserve de texte grandit, les règles non */
+    else if (NAME("grid-column")) push(b, P_SPAN, imp, U_NONE, kw_has(v, n, "-1") || kw_has(v, n, "span 1") );
+    else if (NAME("flex-grow")) push(b, P_GROW, imp, U_NONE, v[0] >= '1' && v[0] <= '9' ? v[0] - '0' : 0);
+    else if (NAME("flex-basis")) push_len(b, P_BASIS, imp, v, n);
+    else if (NAME("flex")) {                                      /* « grandir rétrécir base » */
+        const char *w[3]; int wl[3];
+        int k = split_words(v, n, w, wl, 3);
+        if (k > 0) {
+            if (w[0][0] >= '0' && w[0][0] <= '9') push(b, P_GROW, imp, U_NONE, w[0][0] - '0');
+            else if (kw_eq(w[0], wl[0], "auto")) push(b, P_GROW, imp, U_NONE, 1);
+            int32_t x; uint8_t u;
+            if (k > 2 && parse_len(w[2], wl[2], &x, &u)) push(b, P_BASIS, imp, u, x);
+        }
+    }
     else if (NAME("border-radius")) { const char *w[1]; int wl[1]; if (split_words(v, n, w, wl, 1)) push_len(b, P_RADIUS, imp, w[0], wl[0]); }
     else if (NAME("overflow") || NAME("overflow-y")) push(b, P_OVERFLOW, imp, U_NONE, kw_has(v, n, "hidden") || kw_has(v, n, "clip"));
 }
@@ -744,7 +767,15 @@ static bool parse_selector(css_sheet_t *s, const char *p, const char *e, comp_t 
     return true;
 }
 
-static uint32_t sel_key(const comp_t *k) {
+static uint32_t sel_key(const css_sheet_t *s, const comp_t *k) {
+    if (!k->id && !k->ncls && !k->tag)
+        for (int i = 0; i < k->ncond; i++) {
+            const cond_t *a = &s->conds[k->cond0 + i];
+            if (a->type == C_ATTR && !a->neg) {
+                const char *nom = s->pool + a->nom;
+                return hname(nom, strlen(nom), K_ATT, true);
+            }
+        }
     if (k->id) return k->id;
     if (k->ncls) return k->cls[0];
     return k->tag;              /* 0 = sélecteur universel */
@@ -885,7 +916,7 @@ static void add_rule(css_sheet_t *s, const char *sp, const char *se, const char 
             int nc; uint32_t spec; bool rl;
             if (ntmp < 32 && parse_selector(s, a, z, c, &nc, &spec, &rl)) {
                 for (int i = 0; i < nc; i++) { GROW(s->comps, s->ncomps, s->ccomps, comp_t); s->comps[s->ncomps++] = c[i]; }
-                tmp[ntmp].comp = s->ncomps - nc; tmp[ntmp].nc = nc; tmp[ntmp].spec = spec; tmp[ntmp].key = sel_key(&c[nc - 1]);
+                tmp[ntmp].comp = s->ncomps - nc; tmp[ntmp].nc = nc; tmp[ntmp].spec = spec; tmp[ntmp].key = sel_key(s, &c[nc - 1]);
                 ntmp++;
                 if (rl) rootlike = true;
             }
@@ -1095,13 +1126,26 @@ static bool comp_match(const css_sheet_t *s, const comp_t *c, const css_node_t *
     return true;
 }
 
-/* le composant i du sélecteur correspond au nœud k (et ce qui est à sa gauche aux ancêtres) */
-static bool sel_match(const css_sheet_t *s, const comp_t *c, int i, const css_node_t *stack, int k) {
-    if (!comp_match(s, &c[i], &stack[k])) return false;
-    if (i == 0) return true;
-    if (c[i].comb == '>') return k > 0 && sel_match(s, c, i - 1, stack, k - 1);
-    for (int j = k - 1; j >= 0; j--) if (sel_match(s, c, i - 1, stack, j)) return true;
-    return false;
+/* Le sélecteur c[0..dernier] correspond-il au nœud k et à ses ancêtres ? On va de droite à gauche en prenant
+ * à chaque « descendant » l'ancêtre le plus proche ; si un « enfant direct » échoue ensuite, il suffit de
+ * reprendre la dernière recherche de descendant plus haut. Essayer toutes les combinaisons, comme une
+ * récursion naïve, fige la machine sur les grands sites (des milliers de règles, des pages très imbriquées). */
+static bool sel_match(const css_sheet_t *s, const comp_t *c, int dernier, const css_node_t *stack, int k) {
+    if (!comp_match(s, &c[dernier], &stack[k])) return false;
+    int i = dernier, repr_i = -1, repr_k = 0;
+    while (i > 0) {
+        if (c[i].comb == '>') {
+            if (k > 0 && comp_match(s, &c[i - 1], &stack[k - 1])) { i--; k--; continue; }
+            if (repr_i < 0) return false;
+            i = repr_i; k = repr_k;                       /* on cherchera un ancêtre plus éloigné */
+        }
+        int j = k - 1;
+        while (j >= 0 && !comp_match(s, &c[i - 1], &stack[j])) j--;
+        if (j < 0) return false;
+        repr_i = i; repr_k = j;
+        i--; k = j;
+    }
+    return true;
 }
 
 typedef struct { uint64_t pr; const decl_t *d; } best_t;
@@ -1121,6 +1165,79 @@ static void consider_list(const css_sheet_t *s, int head, uint32_t key, const cs
         if (vw < r->minw || vw > r->maxw) continue;
         if (!sel_match(s, s->comps + sl->comp, sl->ncomp - 1, stack, depth)) continue;
         consider(best, s->decls + r->first, r->n, (uint64_t)r->origin << 61 | (uint64_t)sl->spec << 32 | (uint32_t)sl->rule);
+    }
+}
+
+static int to_px(const decl_t *d, int font_px, int container_w, int vw);
+
+/* une piste de grille : longueur en pixels, ou part « fr » (auto, min-content… valent 1 part) */
+static void piste(const char *p, int n, int font_px, int W, int vw, int *px, int *fr) {
+    *px = 0; *fr = 0;
+    while (n && is_ws(*p)) { p++; n--; }
+    if (n > 7 && kw_eq(p, 7, "minmax(")) {                        /* minmax(min, max) : le max décide */
+        const char *q = p + 7, *e = p + n - 1;
+        const char *v = q; int d = 0;
+        while (v < e && (d || *v != ',')) { if (*v == '(') d++; else if (*v == ')') d--; v++; }
+        if (v < e) { piste(v + 1, (int)(e - v - 1), font_px, W, vw, px, fr); if (!*px && !*fr) *fr = 100; return; }
+    }
+    if (n > 2 && kw_eq(p + n - 2, 2, "fr")) {
+        int v = 0, dec = 0, point = 0;
+        for (int i = 0; i < n - 2; i++) {
+            if (p[i] == '.') point = 1;
+            else if (p[i] >= '0' && p[i] <= '9' && dec < 2) { v = v * 10 + p[i] - '0'; if (point) dec++; }
+        }
+        while (dec++ < 2) v *= 10;
+        *fr = v ? v : 100;
+        return;
+    }
+    int32_t x; uint8_t u;
+    if (parse_len(p, n, &x, &u) && u != U_AUTO) {
+        decl_t d = { 0, 0, u, 0, x };
+        *px = to_px(&d, font_px, W, vw);
+        if (*px > 0) return;
+    }
+    *fr = 100;
+}
+
+/* « 200px 1fr », « repeat(3, 1fr) », « repeat(auto-fill, minmax(220px, 1fr)) » */
+static void pistes(const char *v, css_style_t *st, int W, int vw) {
+    const char *w[8]; int wl[8];
+    int n = strlen(v), k = split_words(v, n, w, wl, 8);
+    st->grid_n = 0;
+    for (int i = 0; i < k && st->grid_n < CSS_MAX_COLS; i++) {
+        if (w[i][0] == '[') continue;                             /* nom de ligne */
+        if (wl[i] > 8 && kw_eq(w[i], 7, "repeat(")) {
+            const char *a = w[i] + 7, *e = w[i] + wl[i] - 1, *c = a;
+            while (c < e && *c != ',') c++;
+            if (c >= e) continue;
+            const char *r = c + 1; while (r < e && is_ws(*r)) r++;
+            int fois = 0;
+            if (kw_has(a, (int)(c - a), "auto-fi")) {             /* autant que la place le permet */
+                const char *m = r; int min = 0;
+                if (e - r > 7 && kw_eq(r, 7, "minmax(")) m = r + 7;
+                const char *me = m; while (me < e && *me != ',' && *me != ')') me++;
+                int fr;
+                piste(m, (int)(me - m), st->font_px, W, vw, &min, &fr);
+                if (min < 60) min = 200;
+                fois = (W + st->gap) / (min + st->gap);
+                if (fois < 1) fois = 1;
+                for (int j = 0; j < fois && st->grid_n < CSS_MAX_COLS; j++) {
+                    st->grid_px[st->grid_n] = 0; st->grid_fr[st->grid_n] = 100; st->grid_n++;
+                }
+                continue;
+            }
+            for (const char *q = a; q < c; q++) if (*q >= '0' && *q <= '9') fois = fois * 10 + *q - '0';
+            const char *w2[6]; int wl2[6];
+            int k2 = split_words(r, (int)(e - r), w2, wl2, 6);
+            for (int j = 0; j < fois && j < CSS_MAX_COLS; j++)
+                for (int m = 0; m < k2 && st->grid_n < CSS_MAX_COLS; m++) {
+                    piste(w2[m], wl2[m], st->font_px, W, vw, &st->grid_px[st->grid_n], &st->grid_fr[st->grid_n]);
+                    st->grid_n++;
+                }
+            continue;
+        }
+        piste(w[i], wl[i], st->font_px, W, vw, &st->grid_px[st->grid_n], &st->grid_fr[st->grid_n]);
+        st->grid_n++;
     }
 }
 
@@ -1154,6 +1271,24 @@ void css_compute(const css_sheet_t *s, const css_node_t *stack, int depth, const
         bool dup = false;
         for (int j = 0; j < i; j++) if (n->cls[j] == n->cls[i]) dup = true;
         if (!dup) consider_list(s, s->bucket[n->cls[i] & (NB - 1)], n->cls[i], stack, depth, viewport_w, best);
+    }
+    /* règles « [attribut] » : seulement celles des attributs présents */
+    for (const char *p = n->attrs, *e = p + n->attrs_len; p && p < e;) {
+        while (p < e && (is_ws(*p) || *p == '/')) p++;
+        const char *a = p;
+        while (p < e && *p != '=' && !is_ws(*p) && *p != '/' && *p != '>') p++;
+        if (p > a) {
+            uint32_t h = hname(a, (int)(p - a), K_ATT, true);
+            consider_list(s, s->bucket[h & (NB - 1)], h, stack, depth, viewport_w, best);
+        }
+        while (p < e && is_ws(*p)) p++;
+        if (p < e && *p == '=') {
+            p++;
+            while (p < e && is_ws(*p)) p++;
+            if (p < e && (*p == '"' || *p == '\'')) { char q = *p++; while (p < e && *p != q) p++; if (p < e) p++; }
+            else while (p < e && !is_ws(*p) && *p != '>') p++;
+        }
+        if (p == a && p < e) p++;
     }
     consider_list(s, s->universal, 0, stack, depth, viewport_w, best);
     dbuf_t ib = { 0, 0, 0 };
@@ -1194,6 +1329,14 @@ void css_compute(const css_sheet_t *s, const css_node_t *stack, int depth, const
     if (GET(P_WS)) out->pre = d->v;
     if (GET(P_TT)) out->upper = d->v;
     if (GET(P_FLEXDIR)) out->flex_col = d->v;
+    if (GET(P_FLEXWRAP)) out->flex_wrap = d->v;
+    if (GET(P_GAP) && d->unit != U_AUTO) { int g = to_px(d, fp, container_w, viewport_w); out->gap = g < 0 ? 0 : g > 64 ? 64 : g; }
+    if (GET(P_GROW)) out->grow = d->v;
+    out->basis = -1;
+    if (GET(P_BASIS) && d->unit != U_AUTO && d->unit != U_INHERIT) out->basis = to_px(d, fp, container_w, viewport_w);
+    if (GET(P_SPAN)) out->toute_la_largeur = d->v;
+    if (GET(P_POS)) out->hors_flux = d->v != 0;
+    if (out->display == CSS_D_GRID && GET(P_GRIDCOLS)) pistes(s->pool + d->v, out, out->width > 0 ? out->width : container_w, viewport_w);
     if (GET(P_RADIUS)) out->radius = to_px(d, fp, container_w, viewport_w);
     if (out->display == CSS_D_NONE) out->hide = true;
     /* texte réservé aux lecteurs d'écran (« sr-only », « visually-hidden »…) */
