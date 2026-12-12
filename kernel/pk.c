@@ -333,6 +333,56 @@ static void ajouter(point_t *r, const point_t *a, const point_t *b, const mod_t 
     r->x = x3; r->y = y3; r->z = z3;
 }
 
+bool p256_multiplier(const uint8_t k[32], const uint8_t *point, uint8_t resultat[65]) {
+    static mod_t p, q;
+    uint8_t tmp[32], gx[32], gy[32];
+    gn_t s, x, y, b, gauche, droite, t, e, deux, un, z2, z3, inv;
+    hexa(P256.p, tmp, 32); mod_init(&p, tmp, 32);
+    hexa(P256.n, tmp, 32); mod_init(&q, tmp, 32);
+    if (!gn_lire(&s, k, 32, q.n)) return false;
+    if (gn_comparer(&s, &q.m, q.n) >= 0) gn_moins(&s, &s, &q.m, q.n);
+    if (gn_nul(&s, q.n)) return false;
+
+    if (point && point[0] != 4) return false;
+    if (!point) { hexa(P256.gx, gx, 32); hexa(P256.gy, gy, 32); }
+    if (!gn_lire(&x, point ? point + 1 : gx, 32, p.n) || !gn_lire(&y, point ? point + 33 : gy, 32, p.n)) return false;
+    if (gn_comparer(&x, &p.m, p.n) >= 0 || gn_comparer(&y, &p.m, p.n) >= 0) return false;
+    point_t a, r;
+    gn_zero(&un); un.v[0] = 1;
+    vers_mont(&a.x, &x, &p); vers_mont(&a.y, &y, &p); vers_mont(&a.z, &un, &p);
+    /* un point hors de la courbe pourrait faire fuir la clé : y² = x³ - 3x + b */
+    hexa(P256.b, tmp, 32); gn_lire(&b, tmp, 32, p.n); vers_mont(&b, &b, &p);
+    mont(&gauche, &a.y, &a.y, &p);
+    mont(&droite, &a.x, &a.x, &p); mont(&droite, &droite, &a.x, &p);
+    mod_plus(&t, &a.x, &a.x, &p); mod_plus(&t, &t, &a.x, &p);
+    mod_moins(&droite, &droite, &t, &p); mod_plus(&droite, &droite, &b, &p);
+    if (gn_comparer(&gauche, &droite, p.n)) return false;
+
+    gn_zero(&r.x); gn_zero(&r.y); gn_zero(&r.z);
+    for (int i = 255; i >= 0; i--) {
+        doubler(&r, &r, &p);
+        if (s.v[i / 32] >> (i % 32) & 1) ajouter(&r, &r, &a, &p);
+    }
+    if (gn_nul(&r.z, p.n)) return false;
+
+    /* retour aux coordonnées ordinaires : X / Z² et Y / Z³ */
+    mont(&z2, &r.z, &r.z, &p); mont(&z3, &z2, &r.z, &p);
+    gn_zero(&deux); deux.v[0] = 2;
+    gn_zero(&e); gn_moins(&e, &p.m, &deux, p.n);
+    gn_ecrire(&e, tmp, 32);
+    resultat[0] = 4;
+    for (int c = 0; c < 2; c++) {
+        gn_t n, v;
+        de_mont(&n, c ? &z3 : &z2, &p);
+        puissance(&inv, &n, tmp, 32, &p);
+        vers_mont(&inv, &inv, &p);
+        de_mont(&v, c ? &r.y : &r.x, &p);
+        mont(&v, &v, &inv, &p);
+        gn_ecrire(&v, resultat + 1 + 32 * c, 32);
+    }
+    return true;
+}
+
 /* lit un INTEGER DER positif */
 static bool der_entier(const uint8_t **p, const uint8_t *fin, gn_t *a, int n) {
     if (fin - *p < 2 || (*p)[0] != 0x02 || (*p)[1] > 127) return false;

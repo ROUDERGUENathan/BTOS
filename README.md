@@ -34,7 +34,7 @@ de **vrais programmes Windows (.exe)**.
 
 - **Certificats** : pas de liste de révocation. Le code de sécurité n'a pas été relu par une personne : ne saisissez pas de mot de passe.
 - **Vrai PC** : tout est vérifié dans QEMU seulement. Secure Boot à désactiver, pas de Wi-Fi ni de NVMe, installation en BIOS seulement.
-- **Sites en TLS 1.2 uniquement** : pas encore pris en charge (la grande majorité des sites acceptent TLS 1.3).
+- **Sites en TLS 1.2** : pris en charge (ECDHE avec X25519 ou P-256, AES-128-GCM ou ChaCha20). Pas les serveurs qui n'acceptent que AES-256 ou une autre courbe.
 - **JavaScript partiel** : pas encore d'expressions régulières, de Promise/async réels, ni de DOM complet ; pas de CSS ni de vidéo. Les très gros sites (YouTube, réseaux sociaux) ne s'affichent donc pas encore.
 - **Jeux en ligne** : les jeux Windows ont besoin de DirectX/OpenGL, de pilotes de carte graphique et de
   centaines de fonctions Win32 qui n'existent pas encore. Le réseau et la mesure de latence sont la première brique.

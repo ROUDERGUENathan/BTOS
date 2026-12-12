@@ -19,5 +19,10 @@ int hacher(int alg, const void *data, size_t len, uint8_t out[64]);
 
 bool rsa_pkcs1(const cle_t *cle, int alg, const uint8_t *hash, const uint8_t *sig, int siglen);
 bool rsa_pss(const cle_t *cle, int alg, const uint8_t *hash, const uint8_t *sig, int siglen);
+/* Échange de clés sur P-256 (TLS 1.2) : multiplie « point » (04 || X || Y, ou NULL pour le générateur) par la
+ * clé secrète k. Faux si le point n'est pas sur la courbe. La durée dépend de k : à réserver aux clés à usage
+ * unique, comme ici. */
+bool p256_multiplier(const uint8_t k[32], const uint8_t *point, uint8_t resultat[65]);
+
 /* signature au format DER : SEQUENCE { r, s } */
 bool ecdsa_verifier(const cle_t *cle, const uint8_t *hash, int hlen, const uint8_t *sig, int siglen);
