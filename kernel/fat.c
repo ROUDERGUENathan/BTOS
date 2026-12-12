@@ -104,17 +104,21 @@ static void dir_free(dir_t *d) { if (d->clus) kfree(d->clus); if (d->buf) kfree(
 
 static bool dir_load(fat_t *f, uint32_t first, dir_t *d) {
     memset(d, 0, sizeof *d);
-    int cap = 16;
+    int cap = 16, max = (int)((4u << 20) / f->cbytes);   /* un dossier FAT32 ne dépasse pas 2 Mo */
     d->clus = kmalloc(cap * sizeof *d->clus);
-    for (uint32_t c = first; valid(f, c) && d->nclus < 65536; c = fget(f, c)) {
+    if (!d->clus) return false;
+    for (uint32_t c = first; valid(f, c); c = fget(f, c)) {
+        if (d->nclus >= max) { dir_free(d); return false; }  /* chaîne qui boucle */
         if (d->nclus == cap) {
             uint32_t *n = kmalloc(cap * 2 * sizeof *n);
+            if (!n) { dir_free(d); return false; }
             memcpy(n, d->clus, cap * sizeof *n); kfree(d->clus); d->clus = n; cap *= 2;
         }
         d->clus[d->nclus++] = c;
     }
     if (!d->nclus) { dir_free(d); return false; }
     d->buf = kmalloc(d->nclus * f->cbytes);
+    if (!d->buf) { dir_free(d); return false; }
     for (int i = 0; i < d->nclus; i++)
         if (!rd(f, clus_sec(f, d->clus[i]), f->spc, d->buf + i * f->cbytes)) { dir_free(d); return false; }
     d->nent = d->nclus * f->cbytes / 32;
@@ -340,12 +344,13 @@ static uint32_t open_dir(fat_t *f, const char *path, bool create) {
 }
 
 /* sépare « /a/b/c.txt » en « /a/b » et « c.txt » */
+#define PARENT_MAX 512
 static bool split(const char *path, char *parent, char *base) {
     int l = strlen(path);
     while (l > 1 && path[l - 1] == '/') l--;
     int s = l;
     while (s > 0 && path[s - 1] != '/') s--;
-    if (s == l || l - s > 255) return false;
+    if (s == l || l - s > 255 || s >= PARENT_MAX) return false;
     memcpy(parent, path, s); parent[s] = 0;
     if (!s) strcpy(parent, "/");
     memcpy(base, path + s, l - s); base[l - s] = 0;
@@ -356,7 +361,7 @@ bool fat_mkdir(fat_t *f, const char *path) { if (f && f->ex) return ex_mkdir(f->
 
 bool fat_write(fat_t *f, const char *path, const void *data, uint32_t size) {
     if (f && f->ex) return ex_write(f->ex, path, data, size);
-    char parent[256], base[256];
+    char parent[PARENT_MAX], base[256];
     if (!f || !split(path, parent, base)) return false;
     uint32_t pc = open_dir(f, parent, true);
     dir_t d; ent_t e;
@@ -395,7 +400,7 @@ bool fat_write(fat_t *f, const char *path, const void *data, uint32_t size) {
 
 uint8_t *fat_read(fat_t *f, const char *path, uint32_t *size) {
     if (f && f->ex) return ex_read(f->ex, path, size);
-    char parent[256], base[256];
+    char parent[PARENT_MAX], base[256];
     if (!f || !split(path, parent, base)) return 0;
     uint32_t pc = open_dir(f, parent, false);
     dir_t d; ent_t e;
@@ -403,7 +408,10 @@ uint8_t *fat_read(fat_t *f, const char *path, uint32_t *size) {
     if (!dir_find(&d, base, &e) || (e.e[11] & ATTR_DIR)) { dir_free(&d); return 0; }
     uint32_t c = ent_clus(e.e), n = le32(e.e + 28);
     dir_free(&d);
+    /* la taille vient de la clé : elle ne doit ni dépasser le volume ni faire déborder le calcul */
+    if (n > 0x7FFFFFFFu - f->cbytes || n > (uint64_t)f->nclus * f->cbytes) return 0;
     uint8_t *buf = kmalloc(n + f->cbytes);
+    if (!buf) return 0;
     uint32_t got = 0;
     while (got < n && valid(f, c)) {
         if (!rd(f, clus_sec(f, c), f->spc, buf + got)) { kfree(buf); return 0; }
@@ -416,9 +424,17 @@ uint8_t *fat_read(fat_t *f, const char *path, uint32_t *size) {
     return buf;
 }
 
+/* un dossier qui se contient lui-même ferait déborder la pile à la suppression */
+static bool too_deep(const char *path) {
+    int n = 0;
+    for (; *path; path++) if (*path == '/') n++;
+    return n > 32;
+}
+
 bool fat_remove(fat_t *f, const char *path) {
+    if (too_deep(path)) return false;
     if (f && f->ex) return ex_remove(f->ex, path);
-    char parent[256], base[256];
+    char parent[PARENT_MAX], base[256];
     if (!f || !split(path, parent, base)) return false;
     uint32_t pc = open_dir(f, parent, false);
     dir_t d; ent_t e;
@@ -516,9 +532,12 @@ fat_t *fat_mount(disk_t *dk, uint32_t lba) {
     fat_t *f = kcalloc(sizeof *f);
     f->d = dk; f->lba = lba;
     f->spc = b[13]; f->reserved = le16(b + 14); f->nfats = b[16]; f->fatsz = le32(b + 36); f->root = le32(b + 44);
-    f->data = f->reserved + f->nfats * f->fatsz;
     uint32_t tot = le32(b + 32);
+    uint64_t data = f->reserved + (uint64_t)f->nfats * f->fatsz;
+    if (!f->nfats || data >= tot) { kfree(f); return 0; }
+    f->data = (uint32_t)data;
     f->nclus = (tot - f->data) / f->spc;
+    if (f->nclus > 0x0FFFFFF5u) { kfree(f); return 0; }
     f->cbytes = f->spc * 512;
     f->hint = 2;
     f->nfree = 0xFFFFFFFF;

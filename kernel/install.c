@@ -71,6 +71,7 @@ static void load_cb(const char *path, bool dir, const uint8_t *data, uint32_t si
     if (!*l->prefix && (is_system(path) || is_usb(path))) return;
     char full[300];
     snprintf(full, sizeof full, "%s%s", l->prefix, path);
+    if (strlen(full) >= sizeof ((vfs_file_t *)0)->name) { l->skipped++; return; }   /* le nom serait tronqué */
     bool ok = dir ? vfs_mkdir(full) : data && vfs_write(full, data, size);
     if (ok) l->n++; else l->skipped++;
 }
