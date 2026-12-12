@@ -2112,6 +2112,33 @@ static void load_images(window_t *w) {
 
 static void navigate(window_t *w, const char *input, bool push);
 
+/* les résultats de DuckDuckGo passent par « duckduckgo.com/l/?uddg=adresse », une page vide qui redirige en
+ * JavaScript : on lit l'adresse visée et on y va directement */
+static void sans_detour(char *url, int max) {
+    const char *p = url;
+    if (starts(p, "https://")) p += 8; else if (starts(p, "http://")) p += 7; else return;
+    if (starts(p, "html.")) p += 5; else if (starts(p, "lite.")) p += 5;
+    if (!starts(p, "duckduckgo.com/l/?")) return;
+    const char *q = strstr(p, "uddg=");
+    if (!q) return;
+    char but[512]; int n = 0;
+    for (q += 5; *q && *q != '&' && n < (int)sizeof but - 1; q++) {
+        int c = (uint8_t)*q, h = 0, i = 1;
+        if (c == '%') {
+            for (; i <= 2; i++) {
+                char x = q[i];
+                int v = x >= '0' && x <= '9' ? x - '0' : x >= 'a' && x <= 'f' ? x - 'a' + 10 : x >= 'A' && x <= 'F' ? x - 'A' + 10 : -1;
+                if (v < 0) break;
+                h = h * 16 + v;
+            }
+            if (i == 3 && h > ' ' && h != 127) { c = h; q += 2; }     /* ni espace ni caractère de contrôle */
+        }
+        but[n++] = c;
+    }
+    but[n] = 0;
+    if (starts(but, "https://") || starts(but, "http://")) { strncpy(url, but, max - 1); url[max - 1] = 0; }
+}
+
 static void navigate(window_t *w, const char *input, bool push) {
     browser_t *b = w->data;
     if (b->loading || b->img_loading) {   /* demandé pendant un chargement : on finit le fichier en cours puis on y va */
@@ -2150,6 +2177,7 @@ static void navigate(window_t *w, const char *input, bool push) {
             if (n) snprintf(url, sizeof url, "https://lite.duckduckgo.com/lite/?q=%s", mots);
         }
     }
+    sans_detour(url, sizeof url);
     if (push) {
         if (b->pos < b->nhist - 1) b->nhist = b->pos + 1;
         if (b->nhist == 32) { memmove(b->hist[0], b->hist[1], 31 * 512); b->nhist--; }
