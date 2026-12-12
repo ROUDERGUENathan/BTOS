@@ -1,4 +1,4 @@
-/* Remplace kernel.h pour tester fat.c sur PC */
+/* Remplace kernel.h pour tester fat.c et exfat.c sur PC */
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
@@ -7,6 +7,7 @@
 #include <stdio.h>
 #define kmalloc malloc
 #define kfree free
+#define kprintf printf
 #define kcalloc(n) calloc(1, (n))
 #define stricmp strcasecmp
 typedef struct { int sec, min, hour, day, month, year; } rtc_time_t;

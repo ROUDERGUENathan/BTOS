@@ -4,7 +4,7 @@
 cd "$(dirname "$0")"
 T=/tmp/btos-fat; mkdir -p $T
 dd if=/dev/zero of=$T/disque.img bs=1M count=64 status=none
-gcc -O1 -g -DFAT_TEST -Wall -Wextra -fsanitize=address,undefined -I. -I../../kernel test.c ../../kernel/fat.c -o $T/test || exit 1
+gcc -O1 -g -DFAT_TEST -Wall -Wextra -fsanitize=address,undefined -I. -I../../kernel test.c ../../kernel/fat.c ../../kernel/exfat.c -o $T/test || exit 1
 $T/test $T/disque.img > $T/sortie.txt 2>&1; r=$?
 grep -vE "^  (\[d\]|   ) /" $T/sortie.txt
 [ $r -eq 0 ] || { echo "ÉCHEC des tests (code $r)"; exit 1; }

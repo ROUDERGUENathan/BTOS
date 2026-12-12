@@ -223,7 +223,7 @@ static void cmd_help(window_t *w) {
         "  fuseau <décalage> règle le fuseau horaire (ex : fuseau +1)\n"
         "  effacer           efface l'écran (alias : cls, clear)\n"
         "  disque            où est enregistré C:\\ ; « disque installer » ouvre l'installateur\n"
-        "  usb [ejecter]     ouvre la clé USB dans C:\\USB (FAT32), ou la libère\n"
+        "  usb [ejecter]     ouvre la clé USB dans C:\\USB (FAT32 ou exFAT), ou la libère\n"
         "  redemarrer, eteindre\n");
 }
 

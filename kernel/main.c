@@ -40,6 +40,8 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     net_init();
     kprintf(snd_init() ? "Son : AC97\n" : "Son : aucune carte\n");
     wm_init();
+    disk_scan_usb();                            /* USB : claviers, souris et clés (après sti : il faut l'horloge) */
+    wm_add_idle(usb_poll);
     net_idle = wm_pump;
     wm_notify(net.configured ? "Bienvenue dans BTOS ! Connecté à Internet." : "Bienvenue dans BTOS ! (hors ligne)");
     wm_run();

@@ -55,6 +55,8 @@ vfs_file_t *vfs_write(const char *path, const void *data, uint32_t size) {
         if (nfiles >= VFS_MAX) return 0;
         f = &files[nfiles++];
         strncpy(f->name, path, sizeof f->name);
+        vfs_file_t *pd = sl && sl != parent ? vfs_find(parent) : 0;          /* même casse que le dossier existant */
+        if (pd && strlen(pd->name) == (size_t)(sl - parent)) memcpy(f->name, pd->name, sl - parent);
         f->is_dir = false; f->owned = false; f->data = 0;
     }
     uint8_t *buf = kmalloc(size + 1);
@@ -72,7 +74,7 @@ vfs_file_t *vfs_write(const char *path, const void *data, uint32_t size) {
 bool vfs_in_dir(const char *path, const char *dir) {
     size_t dl = strlen(dir);
     if (dl == 1) dl = 0;                       /* racine "/" */
-    if (strncmp(path, dir, dl) != 0 || path[dl] != '/' || !path[dl + 1]) return false;
+    if (strnicmp(path, dir, dl) != 0 || path[dl] != '/' || !path[dl + 1]) return false;
     for (const char *p = path + dl + 1; *p; p++) if (*p == '/') return false;
     return true;
 }

@@ -31,6 +31,8 @@ bool ahci_rw(disk_t *d, uint64_t lba, int count, void *buf, bool write);
 int  usb_init(disk_t *out, int max);                                      /* une seule fois ; renvoie le nombre de clés */
 bool usb_rw(disk_t *d, uint64_t lba, int count, void *buf, bool write);
 bool usb_started(void);
+int  usb_rescan(disk_t *out, int max);                                    /* périphériques branchés depuis */
+void usb_poll(void);                                                      /* claviers et souris : à chaque tour */
 int  disk_scan_usb(void);                                                 /* ata.c : ajoute les clés à la liste */
 
 /* ---------------------------------------------------------------- fat.c */
@@ -48,7 +50,17 @@ uint8_t *fat_read(fat_t *f, const char *path, uint32_t *size);              /* �
  * budget (facultatif) : nombre d'octets à lire au plus ; au-delà, data vaut 0 (fichier non lu). */
 void   fat_walk(fat_t *f, void (*cb)(const char *path, bool dir, const uint8_t *data, uint32_t size, void *u), void *u, uint32_t *budget);
 /* première partition FAT32 du disque (ou disque entier formaté sans table) ; 0 si aucune */
-fat_t *fat_mount_any(disk_t *d, const char **why);
+fat_t *fat_mount_any(disk_t *d, const char **why);                         /* FAT32 ou exFAT */
+
+/* exFAT (exfat.c) : appelé par les fonctions fat_* quand le volume est en exFAT */
+typedef struct exvol exvol_t;
+exvol_t *ex_mount(disk_t *d, uint64_t lba);
+void     ex_unmount(exvol_t *v);
+bool     ex_write(exvol_t *v, const char *path, const void *data, uint32_t size);
+bool     ex_mkdir(exvol_t *v, const char *path);
+bool     ex_remove(exvol_t *v, const char *path);
+uint8_t *ex_read(exvol_t *v, const char *path, uint32_t *size);
+void     ex_walk(exvol_t *v, void (*cb)(const char *, bool, const uint8_t *, uint32_t, void *), void *u, uint32_t *budget);
 
 /* ---------------------------------------------------------------- install.c */
 void storage_init(const uint8_t *initrd, uint32_t initrd_len);   /* au démarrage : monte C:\ si BTOS est installé */

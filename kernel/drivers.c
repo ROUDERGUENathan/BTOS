@@ -74,9 +74,8 @@ static int compose(int dead, int c) {
     return -1;
 }
 
-static void kbd_irq(regs_t *r) {
-    (void)r;
-    uint8_t sc = inb(0x60);
+/* traite un code de touche (« scancode » jeu 1) : clavier PS/2, ou clavier USB traduit par usb.c */
+static void kbd_scancode(uint8_t sc) {
     if (sc == 0xE0) { ext = true; return; }
     bool rel = sc & 0x80;
     sc &= 0x7F;
@@ -124,6 +123,19 @@ static void kbd_irq(regs_t *r) {
     kpush(c);
 }
 
+static void kbd_irq(regs_t *r) {
+    (void)r;
+    kbd_scancode(inb(0x60));
+}
+
+/* appelé hors interruption (clavier USB) : on bloque les interruptions le temps de traiter le code */
+void kbd_inject(uint8_t sc) {
+    uint32_t fl;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(fl));
+    kbd_scancode(sc);
+    if (fl & 0x200) __asm__ volatile("sti");
+}
+
 void kbd_init(void) {
     while (inb(0x64) & 1) inb(0x60);
     irq_install(1, kbd_irq);
@@ -166,6 +178,15 @@ static void mouse_irq(regs_t *r) {
     e.dz = mpkt_len == 4 ? (int8_t)(mpkt[3] << 4) >> 4 : 0;
     int n = (mhead + 1) % 64;
     if (n != mtail) { mbuf[mhead] = e; mhead = n; }
+}
+
+/* souris USB (usb.c) : même file d'événements que la souris PS/2 */
+void mouse_inject(int dx, int dy, int dz, uint8_t buttons) {
+    uint32_t fl;
+    __asm__ volatile("pushf; pop %0; cli" : "=r"(fl));
+    int n = (mhead + 1) % 64;
+    if (n != mtail) { mbuf[mhead] = (mouse_evt_t){ dx, dy, dz, buttons & 7 }; mhead = n; }
+    if (fl & 0x200) __asm__ volatile("sti");
 }
 
 void mouse_init(void) {

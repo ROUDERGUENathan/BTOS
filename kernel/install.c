@@ -126,7 +126,7 @@ bool storage_mounted(void) { return store != 0; }
 
 bool usb_mount(char *msg, int max) {
     if (usb_fat) { snprintf(msg, max, "La clé %s est déjà ouverte dans C:\\USB.", usb_disk->model); return true; }
-    if (!usb_started()) disk_scan_usb();
+    disk_scan_usb();                      /* clés branchées depuis le démarrage */
     for (int i = 0; i < disk_count(); i++) {
         disk_t *d = disk_get(i);
         if (d->kind != DISK_USB) continue;

@@ -90,7 +90,7 @@ static bool command(disk_t *d, uint64_t lba, int count, bool write) {
 }
 
 int disk_scan_usb(void) {
-    int n = usb_init(disks + ndisks, 8 - ndisks);
+    int n = usb_started() ? usb_rescan(disks + ndisks, 8 - ndisks) : usb_init(disks + ndisks, 8 - ndisks);
     ndisks += n;
     return n;
 }

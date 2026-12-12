@@ -1,4 +1,4 @@
-/* BTOS — système de fichiers FAT32 écrit de zéro, d'après la spécification publique de Microsoft (« FAT32 File
+/* BTOS — système de fichiers FAT32 écrit de zéro (les volumes exFAT sont confiés à exfat.c), d'après la spécification publique de Microsoft (« FAT32 File
  * System Specification »). Lecture, écriture, dossiers, noms longs (LFN, UTF-16) et formatage.
  * Organisation d'une partition FAT32 : secteur de démarrage (paramètres), deux copies de la table FAT
  * (pour chaque « cluster » : le suivant du fichier, 0 = libre, >= 0x0FFFFFF8 = fin), puis les clusters
@@ -16,6 +16,7 @@ struct fat {
     uint8_t fbuf[512]; uint32_t fsec; bool fdirty, fvalid;   /* un secteur de la table FAT en cache */
     uint32_t hint;                                            /* où chercher un cluster libre */
     uint32_t fsinfo, nfree; bool info_dirty;                  /* secteur FSInfo : clusters libres */
+    exvol_t *ex;                                              /* volume exFAT (exfat.c) au lieu de FAT32 */
 };
 
 static uint16_t le16(const uint8_t *p) { return p[0] | p[1] << 8; }
@@ -351,9 +352,10 @@ static bool split(const char *path, char *parent, char *base) {
     return true;
 }
 
-bool fat_mkdir(fat_t *f, const char *path) { return f && open_dir(f, path, true) != 0; }
+bool fat_mkdir(fat_t *f, const char *path) { if (f && f->ex) return ex_mkdir(f->ex, path); return f && open_dir(f, path, true) != 0; }
 
 bool fat_write(fat_t *f, const char *path, const void *data, uint32_t size) {
+    if (f && f->ex) return ex_write(f->ex, path, data, size);
     char parent[256], base[256];
     if (!f || !split(path, parent, base)) return false;
     uint32_t pc = open_dir(f, parent, true);
@@ -392,6 +394,7 @@ bool fat_write(fat_t *f, const char *path, const void *data, uint32_t size) {
 }
 
 uint8_t *fat_read(fat_t *f, const char *path, uint32_t *size) {
+    if (f && f->ex) return ex_read(f->ex, path, size);
     char parent[256], base[256];
     if (!f || !split(path, parent, base)) return 0;
     uint32_t pc = open_dir(f, parent, false);
@@ -414,6 +417,7 @@ uint8_t *fat_read(fat_t *f, const char *path, uint32_t *size) {
 }
 
 bool fat_remove(fat_t *f, const char *path) {
+    if (f && f->ex) return ex_remove(f->ex, path);
     char parent[256], base[256];
     if (!f || !split(path, parent, base)) return false;
     uint32_t pc = open_dir(f, parent, false);
@@ -468,7 +472,16 @@ static void walk(fat_t *f, uint32_t clus, const char *prefix, int depth,
 }
 
 void fat_walk(fat_t *f, void (*cb)(const char *, bool, const uint8_t *, uint32_t, void *), void *u, uint32_t *budget) {
+    if (f && f->ex) { ex_walk(f->ex, cb, u, budget); return; }
     if (f) walk(f, f->root, "", 0, cb, u, budget);
+}
+
+static fat_t *ex_wrap(disk_t *dk, uint32_t lba) {
+    exvol_t *v = ex_mount(dk, lba);
+    if (!v) return 0;
+    fat_t *f = kcalloc(sizeof *f);
+    f->d = dk; f->lba = lba; f->ex = v;
+    return f;
 }
 
 fat_t *fat_mount_any(disk_t *dk, const char **why) {
@@ -478,14 +491,20 @@ fat_t *fat_mount_any(disk_t *dk, const char **why) {
     if (why) *why = msg;
     if (!disk_read(dk, 0, 1, b) || b[510] != 0x55 || b[511] != 0xAA) return 0;
     if (!memcmp(b + 82, "FAT32", 5)) return fat_mount(dk, 0);            /* disque entier, sans table */
-    bool other = !memcmp(b + 3, "EXFAT", 5) || !memcmp(b + 3, "NTFS", 4) || !memcmp(b + 54, "FAT1", 4);
+    if (!memcmp(b + 3, "EXFAT   ", 8)) return ex_wrap(dk, 0);
+    bool other = !memcmp(b + 3, "NTFS", 4) || !memcmp(b + 54, "FAT1", 4), ntfs = false;
     for (int i = 0; i < 4 && !other; i++) {
         const uint8_t *e = b + 446 + i * 16;
         uint32_t start = le32(e + 8);
         if ((e[4] == 0x0B || e[4] == 0x0C) && start) { fat_t *f = fat_mount(dk, start); if (f) return f; }
-        if (e[4] == 0x07 || e[4] == 0x06 || e[4] == 0x0E || e[4] == 0x04) other = true;
+        if (e[4] == 0x07 && start) {                                     /* exFAT ou NTFS : même type de partition */
+            fat_t *f = ex_wrap(dk, start);
+            if (f) return f;
+            ntfs = true;
+        }
+        if (e[4] == 0x06 || e[4] == 0x0E || e[4] == 0x04) other = true;
     }
-    if (why) *why = other ? "formatée en exFAT, NTFS ou FAT16 (BTOS ne lit que FAT32)" : "sans partition FAT32";
+    if (why) *why = other || ntfs ? "formatée en NTFS ou FAT16 (BTOS lit FAT32 et exFAT)" : "sans partition FAT32 ni exFAT";
     return 0;
 }
 
@@ -513,7 +532,7 @@ fat_t *fat_mount(disk_t *dk, uint32_t lba) {
     return f;
 }
 
-void fat_unmount(fat_t *f) { if (f) { fat_flush(f); kfree(f); } }
+void fat_unmount(fat_t *f) { if (f) { if (f->ex) ex_unmount(f->ex); else fat_flush(f); kfree(f); } }
 
 bool fat_format(disk_t *dk, uint32_t lba, uint32_t sectors) {
     uint32_t mb = sectors / 2048;
