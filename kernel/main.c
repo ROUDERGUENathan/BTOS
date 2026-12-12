@@ -7,6 +7,27 @@
 
 extern uint8_t kernel_end[];
 
+/* une zone de la carte mémoire Multiboot (« size » ne compte pas dans la taille annoncée) */
+typedef struct { uint32_t size; uint64_t addr, len; uint32_t type; } __attribute__((packed)) zone_t;
+
+/* Où mettre le tas. En UEFI la mémoire est découpée : « mem_upper » s'arrête au premier trou, parfois après
+ * quelques Mo seulement. On prend donc la plus grande zone libre de la carte mémoire (sous 1 Go). */
+static void zone_tas(const multiboot_info_t *mb, uintptr_t libre, uintptr_t *debut, uintptr_t *fin) {
+    uint64_t haut = 0x100000 + (uint64_t)mb->mem_upper * 1024;
+    *debut = libre;
+    *fin = haut > 0x40000000 ? 0x40000000 : (uintptr_t)haut;
+    if (!(mb->flags & 64)) return;
+    uintptr_t meilleur = *fin > libre ? *fin - libre : 0;
+    for (uint32_t a = mb->mmap_addr; a < mb->mmap_addr + mb->mmap_length;) {
+        const zone_t *z = (const zone_t *)(uintptr_t)a;
+        a += z->size + 4;
+        if (z->type != 1 || z->addr >= 0x40000000) continue;            /* 1 : mémoire libre */
+        uint64_t d = z->addr > libre ? z->addr : libre, f = z->addr + z->len;
+        if (f > 0x40000000) f = 0x40000000;
+        if (f > d && f - d > meilleur) { meilleur = (uintptr_t)(f - d); *debut = (uintptr_t)d; *fin = (uintptr_t)f; }
+    }
+}
+
 void kmain(uint32_t magic, multiboot_info_t *mb) {
     serial_init();
     kprintf("\nBTOS demarre...\n");
@@ -23,9 +44,12 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
         initrd_len = m[0].end - m[0].start;
         for (uint32_t i = 0; i < mb->mods_count; i++) if (m[i].end > free_start) free_start = m[i].end;
     }
-    uintptr_t mem_end = 0x100000 + (uintptr_t)mb->mem_upper * 1024;
-    if (mem_end > 0x40000000) mem_end = 0x40000000;
-    heap_init((free_start + 0xFFFF) & ~0xFFFFu, mem_end);
+    static multiboot_info_t infos;
+    infos = *mb;                                    /* le tas peut recouvrir ce que GRUB nous a laissé */
+    mb = &infos;
+    uintptr_t debut, fin;
+    zone_tas(mb, free_start, &debut, &fin);
+    heap_init((debut + 0xFFFF) & ~0xFFFFu, fin);
     kprintf("Memoire : %u Mo disponibles\n", heap_total() >> 20);
 
     if (initrd) vfs_init(initrd, initrd_len);
