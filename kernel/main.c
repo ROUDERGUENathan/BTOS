@@ -4,6 +4,7 @@
 #include "vfs.h"
 #include "net.h"
 #include "son.h"
+#include "acpi.h"
 
 extern uint8_t kernel_end[];
 
@@ -21,6 +22,7 @@ static void zone_tas(const multiboot_info_t *mb, uintptr_t libre, uintptr_t *deb
     for (uint32_t a = mb->mmap_addr; a < mb->mmap_addr + mb->mmap_length;) {
         const zone_t *z = (const zone_t *)(uintptr_t)a;
         a += z->size + 4;
+        if (z->type == 3 || z->type == 4) acpi_zone(z->addr, z->len);    /* tables ACPI */
         if (z->type != 1 || z->addr >= 0x40000000) continue;            /* 1 : mémoire libre */
         uint64_t d = z->addr > libre ? z->addr : libre, f = z->addr + z->len;
         if (f > 0x40000000) f = 0x40000000;
