@@ -110,9 +110,11 @@ static void free_obj(exvol_t *v, obj_t o) {
 static uint32_t *chain(exvol_t *v, obj_t o, uint32_t *n) {
     uint32_t cap = 16, k = 0;
     uint32_t *l = kmalloc(cap * 4);
+    *n = 0;
+    if (!l) return 0;
     uint32_t want = o.nofat ? (uint32_t)((o.size + v->cbytes - 1) / v->cbytes) : 0xFFFFFFFF;
     for (uint32_t c = o.first; valid(v, c) && k < want && k < v->nclus; c = o.nofat ? c + 1 : fget(v, c)) {
-        if (k == cap) { uint32_t *m = kmalloc(cap * 8); memcpy(m, l, cap * 4); kfree(l); l = m; cap *= 2; }
+        if (k == cap) { uint32_t *m = kmalloc(cap * 8); if (!m) { kfree(l); return 0; } memcpy(m, l, cap * 4); kfree(l); l = m; cap *= 2; }
         l[k++] = c;
     }
     *n = k;
@@ -121,7 +123,9 @@ static uint32_t *chain(exvol_t *v, obj_t o, uint32_t *n) {
 
 static uint8_t *read_obj(exvol_t *v, obj_t o, uint64_t *len) {
     uint32_t n; uint32_t *l = chain(v, o, &n);
+    if (!l || (uint64_t)n * v->cbytes >= 0x7FFFFFFF) { if (l) kfree(l); return 0; }   /* calcul sur 32 bits */
     uint8_t *buf = kmalloc(n * v->cbytes + 1);
+    if (!buf) { kfree(l); return 0; }
     for (uint32_t i = 0; i < n; i++)
         if (!rd(v, csec(v, l[i]), v->spc, buf + i * v->cbytes)) { kfree(l); kfree(buf); return 0; }
     kfree(l);
@@ -139,8 +143,9 @@ static bool dir_load(exvol_t *v, obj_t o, dir_t *d) {
     memset(d, 0, sizeof *d);
     d->o = o;
     d->clus = chain(v, o, &d->n);
-    if (!d->n) { dir_free(d); return false; }
+    if (!d->n || (uint64_t)d->n * v->cbytes > (16u << 20)) { dir_free(d); return false; }   /* 16 Mo de dossier au plus */
     d->buf = kmalloc(d->n * v->cbytes);
+    if (!d->buf) { dir_free(d); return false; }
     for (uint32_t i = 0; i < d->n; i++)
         if (!rd(v, csec(v, d->clus[i]), v->spc, d->buf + i * v->cbytes)) { dir_free(d); return false; }
     d->nent = d->n * v->cbytes / 32;
@@ -498,6 +503,8 @@ exvol_t *ex_mount(disk_t *dk, uint64_t lba) {
     v->shift = b[109]; v->spc = 1u << v->shift; v->cbytes = v->spc * 512;
     if (b[110] == 2 && (le16(b + 106) & 1)) v->fat_off += le32(b + 84);   /* deuxième FAT active (rare) */
     v->hint = 2; v->bm_lo = 0xFFFFFFFF;
+    /* au-delà, « nclus + 7 » déborderait et le bitmap ne tiendrait pas en mémoire */
+    if (!v->nclus || v->nclus > 0x2000000) { kprintf("exFAT : nombre de clusters refusé\n"); kfree(v); return 0; }
     /* dossier racine : bitmap (0x81) et table des majuscules (0x82) */
     dir_t d;
     if (!valid(v, v->root) || !dir_load(v, root_obj(v), &d)) { kfree(v); return 0; }
@@ -509,21 +516,22 @@ exvol_t *ex_mount(disk_t *dk, uint64_t lba) {
         if (e[0] == 0x82) { up.first = le32(e + 20); up.size = le64(e + 24); }
     }
     dir_free(&d);
-    if (!valid(v, bm.first) || bm.size < (v->nclus + 7) / 8) { kprintf("exFAT : bitmap introuvable\n"); kfree(v); return 0; }
+    if (!valid(v, bm.first) || bm.size < (v->nclus + 7) / 8 || bm.size > (16u << 20)) { kprintf("exFAT : bitmap introuvable\n"); kfree(v); return 0; }
     v->bm_bytes = (uint32_t)bm.size;
     v->bm_clus = chain(v, bm, &v->bm_nclus);
     uint64_t got;
     v->bitmap = read_obj(v, bm, &got);
     if (!v->bitmap || got < v->bm_bytes) { kprintf("exFAT : bitmap illisible\n"); kfree(v); return 0; }
     v->up = kmalloc(65536 * 2);
+    if (!v->up) { ex_unmount(v); return 0; }
     for (uint32_t i = 0; i < 65536; i++) v->up[i] = i;
     if (valid(v, up.first) && up.size && up.size < 0x40000) {   /* table compressée : 0xFFFF n = n caractères inchangés */
         uint8_t *t = read_obj(v, up, &got);
         if (t) {
-            uint32_t ch = 0;
-            for (uint32_t i = 0; i + 1 < up.size && ch < 65536; i += 2) {
+            uint32_t ch = 0, lu = up.size < got ? (uint32_t)up.size : (uint32_t)got;   /* chaîne plus courte qu'annoncé */
+            for (uint32_t i = 0; i + 1 < lu && ch < 65536; i += 2) {
                 uint16_t val = le16(t + i);
-                if (val == 0xFFFF && i + 3 < up.size) { ch += le16(t + i + 2); i += 2; }
+                if (val == 0xFFFF && i + 3 < lu) { ch += le16(t + i + 2); i += 2; }
                 else v->up[ch++] = val;
             }
             kfree(t);
