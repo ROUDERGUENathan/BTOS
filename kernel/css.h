@@ -15,6 +15,7 @@ enum { CSS_D_INLINE, CSS_D_BLOCK, CSS_D_NONE, CSS_D_INLINE_BLOCK, CSS_D_FLEX, CS
 typedef struct {
     uint32_t tag, id;
     uint32_t cls[CSS_MAX_CLASSES]; int ncls;
+    const char *attrs; int attrs_len;     /* attributs bruts de la balise, pour les sélecteurs [attribut] */
 } css_node_t;
 
 /* style calculé d'un élément (longueurs en pixels) */
@@ -44,6 +45,8 @@ void css_parse(css_sheet_t *s, const char *src, int len);     /* ajoute les règ
 int  css_rule_count(const css_sheet_t *s);
 
 void css_node(css_node_t *n, const char *tag, const char *id, const char *classes);
+/* texte des attributs de la balise ; il doit rester valide tant que le nœud sert */
+void css_node_attrs(css_node_t *n, const char *attrs, int len);
 void css_root_style(css_style_t *st, uint32_t color);         /* style de départ (avant <html>) */
 /* stack[0..depth-1] = ancêtres, stack[depth] = l'élément ; parent = style calculé du parent */
 void css_compute(const css_sheet_t *s, const css_node_t *stack, int depth, const char *inline_style,

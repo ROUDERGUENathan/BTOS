@@ -26,7 +26,10 @@ enum { U_NONE, U_PX, U_EM, U_REM, U_PCT, U_VW, U_VH, U_AUTO, U_INHERIT };
 
 typedef struct { uint8_t prop, imp, unit, pad; int32_t v; } decl_t;     /* longueurs : v en centièmes */
 typedef struct { int first, n; int16_t minw, maxw; uint8_t origin; } rule_t;
-typedef struct { uint32_t tag, id; uint32_t cls[4]; uint8_t ncls; char comb; } comp_t;
+typedef struct { uint32_t tag, id; uint32_t cls[4]; uint8_t ncls; char comb; uint8_t ncond; int cond0; } comp_t;
+/* condition supplémentaire d'un sélecteur : [attribut], ou le contenu d'un :not() */
+enum { C_ATTR, C_CLS, C_ID, C_TAG };
+typedef struct { uint8_t type, neg; char op; uint32_t h; int nom, val; } cond_t;
 typedef struct { int rule, comp, next; uint32_t key; uint32_t spec; uint8_t ncomp; } sel_t;
 typedef struct { uint32_t h; int off; } var_t;
 
@@ -36,6 +39,7 @@ struct css_sheet {
     decl_t *decls; int ndecls, cdecls;
     sel_t *sels; int nsels, csels;
     comp_t *comps; int ncomps, ccomps;
+    cond_t *conds; int nconds, cconds;
     var_t *vars; int nvars, cvars;
     char *pool; int npool, cpool;
     int bucket[NB];
@@ -580,7 +584,92 @@ static void parse_decls(css_sheet_t *s, dbuf_t *b, const char *p, const char *e,
 
 /* ================================================================ sélecteurs */
 /* lit un sélecteur simple (« ul.menu > li a ») ; faux si une partie n'est pas prise en charge */
-static bool parse_selector(const char *p, const char *e, comp_t *c, int *nc, uint32_t *spec, bool *rootlike) {
+/* « [nom] », « [nom=valeur] », « [nom^="valeur" i] »… : p est juste après le crochet */
+static bool lire_attribut(css_sheet_t *s, const char **pp, const char *e, cond_t *k) {
+    const char *p = skip_ws(*pp, e);
+    char nom[64], val[128];
+    int nl = read_ident(&p, e, nom, sizeof nom), vl = 0;
+    if (!nl) return false;
+    p = skip_ws(p, e);
+    char op = 0;
+    if (p < e && *p != ']') {
+        if (*p == '=') op = '=';
+        else if ((*p == '~' || *p == '|' || *p == '^' || *p == '$' || *p == '*') && p + 1 < e && p[1] == '=') { op = *p; p++; }
+        else return false;
+        p = skip_ws(p + 1, e);
+        if (p < e && (*p == '"' || *p == '\'')) {
+            char q = *p++;
+            while (p < e && *p != q && vl < (int)sizeof val - 1) val[vl++] = *p++;
+            if (p >= e || *p != q) return false;
+            p++;
+        } else {
+            vl = read_ident(&p, e, val, sizeof val);
+            if (!vl) return false;
+        }
+        p = skip_ws(p, e);
+        if (p < e && (*p == 'i' || *p == 's' || *p == 'I')) p = skip_ws(p + 1, e);
+    }
+    if (p >= e || *p != ']') return false;
+    k->type = C_ATTR; k->op = op; k->neg = 0; k->h = 0;
+    k->nom = pool_add(s, nom, nl);
+    k->val = pool_add(s, val, vl);
+    *pp = p + 1;
+    return true;
+}
+
+/* pseudo-classes qui ne sont jamais vraies ici (ni survol, ni focus, ni état de formulaire) */
+static bool jamais_vraie(const char *n, int l) {
+    static const char *const liste[] = { "hover", "focus", "focus-within", "focus-visible", "active", "target",
+        "checked", "disabled", "indeterminate", "invalid", "user-invalid", "placeholder-shown", "autofill",
+        "popover-open", "modal", "fullscreen", "visited" };
+    for (unsigned i = 0; i < sizeof liste / sizeof *liste; i++)
+        if (kw_eq(n, l, liste[i])) return true;
+    return false;
+}
+
+static bool cond_ajouter(css_sheet_t *s, comp_t *k, const cond_t *c) {
+    if (k->ncond >= 6) return false;
+    GROW(s->conds, s->nconds, s->cconds, cond_t);
+    if (!k->ncond) k->cond0 = s->nconds;
+    s->conds[s->nconds++] = *c;
+    k->ncond++;
+    return true;
+}
+
+/* contenu d'un « :not(a, b, [c]) » : chaque partie doit être simple ; p..e est l'intérieur des parenthèses */
+static bool lire_not(css_sheet_t *s, const char *p, const char *e, comp_t *k) {
+    char buf[128];
+    while (p < e) {
+        p = skip_ws(p, e);
+        if (p >= e) break;
+        cond_t c = { 0 };
+        bool garder = true;
+        if (*p == '[') { p++; if (!lire_attribut(s, &p, e, &c)) return false; }
+        else if (*p == '.' || *p == '#') {
+            c.type = *p == '.' ? C_CLS : C_ID; p++;
+            int l = read_ident(&p, e, buf, sizeof buf);
+            if (!l) return false;
+            c.h = hname(buf, l, c.type == C_CLS ? K_CLS : K_ID, false);
+        } else if (*p == ':') {
+            p++;
+            int l = read_ident(&p, e, buf, sizeof buf);
+            if (!jamais_vraie(buf, l) || (p < e && *p == '(')) return false;
+            garder = false;                                     /* « pas jamais vrai » : toujours vrai */
+        } else {
+            int l = read_ident(&p, e, buf, sizeof buf);
+            if (!l) return false;
+            c.type = C_TAG; c.h = hname(buf, l, K_TAG, true);
+        }
+        p = skip_ws(p, e);
+        if (p < e && *p != ',') return false;                   /* sélecteur composé : non géré */
+        if (p < e) p++;
+        c.neg = 1;
+        if (garder && !cond_ajouter(s, k, &c)) return false;
+    }
+    return true;
+}
+
+static bool parse_selector(css_sheet_t *s, const char *p, const char *e, comp_t *c, int *nc, uint32_t *spec, bool *rootlike) {
     int n = 0, ids = 0, cls = 0, tags = 0;
     char comb = 0;
     char buf[128];
@@ -592,7 +681,7 @@ static bool parse_selector(const char *p, const char *e, comp_t *c, int *nc, uin
         p = q;
         if (p >= e) break;
         if (*p == '>') { comb = '>'; p++; continue; }
-        if (*p == '+' || *p == '~' || *p == '[' || *p == '&' || *p == '|') return false;
+        if (*p == '+' || *p == '~' || *p == '&' || *p == '|') return false;
         if (ws && n && !comb) comb = ' ';
         if (n == 8) return false;
         comp_t *k = &c[n];
@@ -602,6 +691,12 @@ static bool parse_selector(const char *p, const char *e, comp_t *c, int *nc, uin
         bool any = false;
         while (p < e && !is_ws(*p) && *p != '>' && *p != '+' && *p != '~') {
             if (*p == '*') { p++; any = true; continue; }
+            if (*p == '[') {
+                cond_t a = { 0 };
+                p++;
+                if (!lire_attribut(s, &p, e, &a) || !cond_ajouter(s, k, &a)) return false;
+                cls++; any = true; continue;
+            }
             if (*p == '#') {
                 p++; int l = read_ident(&p, e, buf, sizeof buf);
                 if (!l) return false;
@@ -616,7 +711,12 @@ static bool parse_selector(const char *p, const char *e, comp_t *c, int *nc, uin
                 p++;
                 if (p < e && *p == ':') return false;            /* pseudo-élément */
                 int l = read_ident(&p, e, buf, sizeof buf);
-                if (p < e && *p == '(') return false;
+                if (p < e && *p == '(') {
+                    const char *fs = ++p; int d = 0;
+                    while (p < e && (d || *p != ')')) { if (*p == '(') d++; else if (*p == ')') d--; p++; }
+                    if (p >= e || !kw_eq(buf, l, "not") || !lire_not(s, fs, p, k)) return false;
+                    p++; cls++; any = true; continue;
+                }
                 if (kw_eq(buf, l, "root")) { k->tag = hname("html", 4, K_TAG, true); cls++; root_tag = true; any = true; continue; }
                 if (kw_eq(buf, l, "link") || kw_eq(buf, l, "any-link") || kw_eq(buf, l, "-webkit-any-link")) { cls++; any = true; continue; }
                 return false;                                     /* :hover, :first-child… */
@@ -640,8 +740,7 @@ static bool parse_selector(const char *p, const char *e, comp_t *c, int *nc, uin
     if (tags > 255) tags = 255;
     *spec = (uint32_t)ids << 16 | (uint32_t)cls << 8 | (uint32_t)tags;
     /* les variables comptent si elles sont définies sur :root, html, body ou * (sans classe) */
-    if (n == 1 && !c[0].id && !c[0].ncls && (root_tag || !c[0].tag)) *rootlike = true;
-    if (n == 1 && root_tag && c[0].ncls == 0 && !c[0].id) *rootlike = true;
+    if (n == 1 && !c[0].id && !c[0].ncls && !c[0].ncond && (root_tag || !c[0].tag)) *rootlike = true;
     return true;
 }
 
@@ -736,6 +835,37 @@ static bool media_eval(const char *p, const char *e, int *rmn, int *rmx) {
 }
 
 /* ================================================================ règles */
+/* développe le premier « :is(a, b) » ou « :where(a, b) » en autant de sélecteurs (16 au plus) */
+static void developper(const char *st, const char *fin, char out[16][256], int *n, int profondeur) {
+    const char *is = 0; int saut = 0;
+    for (const char *p = st; p < fin && !is; p++) {
+        if (fin - p > 4 && !memcmp(p, ":is(", 4)) { is = p; saut = 4; }
+        else if (fin - p > 7 && !memcmp(p, ":where(", 7)) { is = p; saut = 7; }
+    }
+    if (!is) {
+        int l = (int)(fin - st);
+        if (*n < 16 && l < 255) { memcpy(out[*n], st, l); out[*n][l] = 0; (*n)++; }
+        return;
+    }
+    const char *a = is + saut, *q = a; int d = 0;
+    while (q < fin && (d || *q != ')')) { if (*q == '(') d++; else if (*q == ')') d--; q++; }
+    if (q >= fin || profondeur > 2) return;
+    while (a < q) {
+        const char *b = a; int dd = 0;
+        while (b < q && (dd || *b != ',')) { if (*b == '(') dd++; else if (*b == ')') dd--; b++; }
+        const char *x = a, *y = b;
+        while (x < y && is_ws(*x)) x++;
+        while (y > x && is_ws(y[-1])) y--;
+        char t[256];
+        int n1 = (int)(is - st), n2 = (int)(y - x), n3 = (int)(fin - q - 1);
+        if (n1 + n2 + n3 < 255) {
+            memcpy(t, st, n1); memcpy(t + n1, x, n2); memcpy(t + n1 + n2, q + 1, n3);
+            developper(t, t + n1 + n2 + n3, out, n, profondeur + 1);
+        }
+        a = b + 1;
+    }
+}
+
 static void add_rule(css_sheet_t *s, const char *sp, const char *se, const char *bp, const char *be, int origin, int mn, int mx) {
     comp_t c[8];
     struct { int comp; int nc; uint32_t spec, key; } tmp[32];
@@ -745,12 +875,20 @@ static void add_rule(css_sheet_t *s, const char *sp, const char *se, const char 
     while (p < se) {
         const char *st = p; int d = 0;
         while (p < se && (d || *p != ',')) { if (*p == '(') d++; else if (*p == ')') d--; else if (*p == '"' || *p == '\'') { p = skip_str(p, se); continue; } p++; }
-        int nc; uint32_t spec; bool rl;
-        if (ntmp < 32 && parse_selector(st, p, c, &nc, &spec, &rl)) {
-            for (int i = 0; i < nc; i++) { GROW(s->comps, s->ncomps, s->ccomps, comp_t); s->comps[s->ncomps++] = c[i]; }
-            tmp[ntmp].comp = s->ncomps - nc; tmp[ntmp].nc = nc; tmp[ntmp].spec = spec; tmp[ntmp].key = sel_key(&c[nc - 1]);
-            ntmp++;
-            if (rl) rootlike = true;
+        static char alt[16][256];
+        int na = 0;
+        bool a_is = false;
+        for (const char *q = st; q + 4 < p; q++) if (!memcmp(q, ":is(", 4) || (q + 7 < p && !memcmp(q, ":where(", 7))) a_is = true;
+        if (a_is) developper(st, p, alt, &na, 0);
+        for (int k = 0; k < (a_is ? na : 1); k++) {
+            const char *a = a_is ? alt[k] : st, *z = a_is ? alt[k] + strlen(alt[k]) : p;
+            int nc; uint32_t spec; bool rl;
+            if (ntmp < 32 && parse_selector(s, a, z, c, &nc, &spec, &rl)) {
+                for (int i = 0; i < nc; i++) { GROW(s->comps, s->ncomps, s->ccomps, comp_t); s->comps[s->ncomps++] = c[i]; }
+                tmp[ntmp].comp = s->ncomps - nc; tmp[ntmp].nc = nc; tmp[ntmp].spec = spec; tmp[ntmp].key = sel_key(&c[nc - 1]);
+                ntmp++;
+                if (rl) rootlike = true;
+            }
         }
         if (p < se) p++;
     }
@@ -807,6 +945,7 @@ static void parse_rules(css_sheet_t *s, const char *p, const char *e, int origin
 
 /* ================================================================ feuille par défaut */
 static const char ua_css[] =
+    "details:not([open])>:not(summary){display:none}[popover]:not([open]){display:none}"
     "html,body,div,p,h1,h2,h3,h4,h5,h6,ul,ol,dl,dt,dd,pre,blockquote,section,article,header,footer,nav,main,aside,"
     "form,fieldset,figure,figcaption,address,center,hr,details,summary,legend,menu,hgroup,search,noscript,caption,"
     "thead,tbody,tfoot,optgroup,picture{display:block}"
@@ -848,6 +987,7 @@ void css_free(css_sheet_t *s) {
     if (s->decls) kfree(s->decls);
     if (s->sels) kfree(s->sels);
     if (s->comps) kfree(s->comps);
+    if (s->conds) kfree(s->conds);
     if (s->vars) kfree(s->vars);
     if (s->pool) kfree(s->pool);
     kfree(s);
@@ -875,13 +1015,72 @@ void css_node(css_node_t *n, const char *tag, const char *id, const char *classe
     }
 }
 
+void css_node_attrs(css_node_t *n, const char *attrs, int len) { n->attrs = attrs; n->attrs_len = len; }
+
 void css_root_style(css_style_t *st, uint32_t color) {
     memset(st, 0, sizeof *st);
     st->color = color; st->font_px = 16; st->weight = 400;
     st->display = CSS_D_BLOCK; st->width = st->max_width = -1;
 }
 
-static bool comp_match(const comp_t *c, const css_node_t *n) {
+/* cherche l'attribut « nom » ; renvoie sa valeur (longueur dans *vl), ou 0 s'il est absent */
+static const char *attribut(const css_node_t *n, const char *nom, int *vl) {
+    const char *p = n->attrs, *e = p + n->attrs_len;
+    int nl = strlen(nom);
+    while (p && p < e) {
+        while (p < e && (is_ws(*p) || *p == '/')) p++;
+        const char *a = p;
+        while (p < e && *p != '=' && !is_ws(*p) && *p != '/' && *p != '>') p++;
+        int l = (int)(p - a);
+        const char *v = p; int lv = 0;
+        while (p < e && is_ws(*p)) p++;
+        if (p < e && *p == '=') {
+            p++;
+            while (p < e && is_ws(*p)) p++;
+            if (p < e && (*p == '"' || *p == '\'')) {
+                char q = *p++; v = p;
+                while (p < e && *p != q) p++;
+                lv = (int)(p - v);
+                if (p < e) p++;
+            } else {
+                v = p;
+                while (p < e && !is_ws(*p) && *p != '>') p++;
+                lv = (int)(p - v);
+            }
+        }
+        if (l == nl && kw_eq(a, l, nom)) { *vl = lv; return v; }
+        if (p == a) p++;
+    }
+    return 0;
+}
+
+static bool cond_match(const css_sheet_t *s, const cond_t *c, const css_node_t *n) {
+    if (c->type == C_TAG) return n->tag == c->h;
+    if (c->type == C_ID) return n->id == c->h;
+    if (c->type == C_CLS) {
+        for (int i = 0; i < n->ncls; i++) if (n->cls[i] == c->h) return true;
+        return false;
+    }
+    int vl = 0;
+    const char *v = attribut(n, s->pool + c->nom, &vl);
+    if (!v) return false;
+    if (!c->op) return true;
+    const char *x = s->pool + c->val;
+    int xl = strlen(x);
+    if (c->op == '=') return vl == xl && !memcmp(v, x, xl);
+    if (!xl || xl > vl) return false;
+    if (c->op == '^') return !memcmp(v, x, xl);
+    if (c->op == '$') return !memcmp(v + vl - xl, x, xl);
+    if (c->op == '|') return !memcmp(v, x, xl) && (vl == xl || v[xl] == '-');
+    for (int i = 0; i + xl <= vl; i++) {
+        if (memcmp(v + i, x, xl)) continue;
+        if (c->op == '*') return true;
+        if ((!i || is_ws(v[i - 1])) && (i + xl == vl || is_ws(v[i + xl]))) return true;   /* ~= : un mot entier */
+    }
+    return false;
+}
+
+static bool comp_match(const css_sheet_t *s, const comp_t *c, const css_node_t *n) {
     if (c->tag && c->tag != n->tag) return false;
     if (c->id && c->id != n->id) return false;
     for (int i = 0; i < c->ncls; i++) {
@@ -889,15 +1088,19 @@ static bool comp_match(const comp_t *c, const css_node_t *n) {
         while (j < n->ncls && n->cls[j] != c->cls[i]) j++;
         if (j == n->ncls) return false;
     }
+    for (int i = 0; i < c->ncond; i++) {
+        const cond_t *k = &s->conds[c->cond0 + i];
+        if (cond_match(s, k, n) == (bool)k->neg) return false;
+    }
     return true;
 }
 
 /* le composant i du sélecteur correspond au nœud k (et ce qui est à sa gauche aux ancêtres) */
-static bool sel_match(const comp_t *c, int i, const css_node_t *stack, int k) {
-    if (!comp_match(&c[i], &stack[k])) return false;
+static bool sel_match(const css_sheet_t *s, const comp_t *c, int i, const css_node_t *stack, int k) {
+    if (!comp_match(s, &c[i], &stack[k])) return false;
     if (i == 0) return true;
-    if (c[i].comb == '>') return k > 0 && sel_match(c, i - 1, stack, k - 1);
-    for (int j = k - 1; j >= 0; j--) if (sel_match(c, i - 1, stack, j)) return true;
+    if (c[i].comb == '>') return k > 0 && sel_match(s, c, i - 1, stack, k - 1);
+    for (int j = k - 1; j >= 0; j--) if (sel_match(s, c, i - 1, stack, j)) return true;
     return false;
 }
 
@@ -916,7 +1119,7 @@ static void consider_list(const css_sheet_t *s, int head, uint32_t key, const cs
         if (sl->key != key) continue;
         const rule_t *r = &s->rules[sl->rule];
         if (vw < r->minw || vw > r->maxw) continue;
-        if (!sel_match(s->comps + sl->comp, sl->ncomp - 1, stack, depth)) continue;
+        if (!sel_match(s, s->comps + sl->comp, sl->ncomp - 1, stack, depth)) continue;
         consider(best, s->decls + r->first, r->n, (uint64_t)r->origin << 61 | (uint64_t)sl->spec << 32 | (uint32_t)sl->rule);
     }
 }

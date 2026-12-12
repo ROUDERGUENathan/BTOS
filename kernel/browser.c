@@ -18,7 +18,7 @@ static const uint32_t ACC = RGB(80, 120, 255);
 #define HOME "btos:accueil"
 
 /* ================================================================ structures */
-enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_BOX = 251, F_VIDEO = 252, F_IMG = 253, F_BULLET = 254, F_HR = 255 };
+enum { F_UI, F_BOLD, F_H1, F_H2, F_MONO, F_FIELD = 250 /* case de saisie */, F_BOX = 251, F_VIDEO = 252, F_IMG = 253, F_BULLET = 254, F_HR = 255 };
 /* morceau de page positionné : texte, image, puce, filet, vidéo ou fond d'un bloc (F_BOX : w, h, couleur, len = arrondi) */
 typedef struct { int x, y; int off, len; uint8_t font, flags, radius; uint32_t color, bg; int16_t link; int16_t w, h; } run_t;
 enum { RF_NOUL = 1 };                         /* lien sans soulignement (text-decoration: none) */
@@ -29,6 +29,12 @@ typedef struct { char url[512]; int state; int nw, nh; uint32_t *px; } img_t;
 #define MAX_IMGS 48
 
 typedef struct ytpage ytpage_t;              /* vue YouTube (voir plus bas) */
+
+/* formulaires : les cases gardent ce qui a été tapé quand la page est remise en forme */
+#define MAX_CHAMPS 96
+#define MAX_FORMS 16
+typedef struct { char nom[64], val[256], aide[80]; int8_t form; uint8_t cache, secret; } champ_t;
+typedef struct { char action[400]; bool post; } formulaire_t;
 
 typedef struct {
     char url[512], title[128];
@@ -52,6 +58,9 @@ typedef struct {
     css_sheet_t *css;                      /* feuilles de style de la page (sinon : feuille par défaut) */
     uint32_t page_bg;                      /* fond de <body> (0 = blanc) */
     int css_files;
+    bool montrer_noscript;                 /* page presque vide : on montre quand même les <noscript> */
+    champ_t champs[MAX_CHAMPS]; int nchamps, champ_actif;    /* champ_actif : -1 si aucune case choisie */
+    formulaire_t forms[MAX_FORMS];
 } browser_t;
 
 static const font_t *fnt(int f) {
@@ -197,6 +206,7 @@ typedef struct {
     const css_style_t *st;   /* style courant (élément ouvert le plus récent) */
     uint32_t inline_bg, cur_bg; int inline_rad;
     int vw;
+    int form, nform, nchamp;              /* formulaire en cours (-1 : aucun), nombre de formulaires et de cases */
 } lay_t;
 
 static int cur_font(lay_t *L) {
@@ -241,7 +251,7 @@ static void finish_line(lay_t *L) {
     for (int i = L->line_first; i < b->nruns; i++) {
         run_t *r = &b->runs[i];
         if (r->font == F_BOX) continue;
-        if (r->font == F_IMG || r->font == F_VIDEO) { if (r->h > asc) asc = r->h; if (r->x + r->w > maxx) maxx = r->x + r->w; continue; }
+        if (r->font == F_IMG || r->font == F_VIDEO || r->font == F_FIELD) { if (r->h > asc) asc = r->h; if (r->x + r->w > maxx) maxx = r->x + r->w; continue; }
         if (r->font >= F_BULLET) continue;
         const font_t *f = fnt(r->font);
         if (f->ascent > asc) asc = f->ascent;
@@ -256,7 +266,7 @@ static void finish_line(lay_t *L) {
         run_t *r = &b->runs[i];
         if (r->font == F_BOX) continue;
         if (r->font == F_BULLET) r->y = L->y + asc * 6 / 10;
-        else if (r->font == F_IMG || r->font == F_VIDEO) r->y = L->y + asc - r->h;
+        else if (r->font == F_IMG || r->font == F_VIDEO || r->font == F_FIELD) r->y = L->y + asc - r->h;
         else if (r->font != F_HR) r->y = L->y + asc - fnt(r->font)->ascent;
         if (shift && r->font != F_HR) r->x += shift;
     }
@@ -319,6 +329,8 @@ static void put_cp(lay_t *L, int cp) {
         else if (cp == 0x201C || cp == 0x201D) rep = "\"";
         else if (cp == 0x2013 || cp == 0x2014) rep = "-";
         else if (cp == 0x2026) rep = "...";
+        else if (cp == 0x153) rep = "oe";
+        else if (cp == 0x152) rep = "OE";
         else if (cp == 0x2022) rep = "\xc2\xb7";
         else if (cp == 0x20AC) rep = "EUR";
         else if (cp == 0x2192) rep = "->";
@@ -533,6 +545,49 @@ static void implicit_close(lay_t *L, const char *n) {
 
 static int clampi(int v, int a, int z) { return v < a ? a : v > z ? z : v; }
 
+/* ajoute une adresse de lien à la page ; renvoie son numéro, ou -1 */
+static int lien_ajouter(browser_t *b, const char *href) {
+    if (b->nlinks >= 4000) return -1;
+    if (b->nlinks == b->cap_links) {
+        int nc = b->cap_links ? b->cap_links * 2 : 128;
+        char **nl = kmalloc(nc * sizeof *nl);
+        if (b->links) { memcpy(nl, b->links, b->nlinks * sizeof *nl); kfree(b->links); }
+        b->links = nl; b->cap_links = nc;
+    }
+    b->links[b->nlinks] = kmalloc(strlen(href) + 1);
+    strcpy(b->links[b->nlinks], href);
+    return b->nlinks++;
+}
+
+/* case de saisie (ou champ caché) : la place dans la page et retient sa valeur d'une mise en forme à l'autre */
+static void poser_champ(lay_t *L, const char *tag, int tlen, const char *type, int largeur_css) {
+    browser_t *b = L->b;
+    int i = L->nchamp;
+    if (i >= MAX_CHAMPS) return;
+    L->nchamp++;
+    champ_t *c = &b->champs[i];
+    if (i >= b->nchamps) {
+        memset(c, 0, sizeof *c);
+        attr(tag, tlen, "name", c->nom, sizeof c->nom);
+        attr(tag, tlen, "value", c->val, sizeof c->val);
+        if (!attr(tag, tlen, "placeholder", c->aide, sizeof c->aide)) attr(tag, tlen, "aria-label", c->aide, sizeof c->aide);
+        c->cache = !strnicmp(type, "hidden", 7);
+        c->secret = !strnicmp(type, "password", 9);
+        c->form = L->form;
+        b->nchamps = i + 1;
+    }
+    if (c->cache) return;
+    int maxw = L->right - L->left - L->indent, w = largeur_css > 60 ? largeur_css : 280;
+    if (w > maxw) w = maxw;
+    if (w < 40) return;
+    if (!L->line_empty && L->x + w > L->right) newline(L, false);
+    else if (L->space && !L->line_empty) L->x += 6;
+    run_t *r = run_add(b);
+    r->x = L->x; r->y = L->y; r->w = w; r->h = 28; r->font = F_FIELD; r->off = i; r->len = 0; r->link = -1;
+    L->x += w;
+    L->line_empty = false; L->space = true; L->gap = 0;
+}
+
 static void layout(browser_t *b, int width) {
     if (b->yt) {                                    /* la vue YouTube a sa propre mise en page */
         b->nruns = 0; b->pool_len = 0;
@@ -548,7 +603,7 @@ static void layout(browser_t *b, int width) {
     b->page_bg = 0;
     const css_sheet_t *sheet = sheet_of(b);
     lay_t L; memset(&L, 0, sizeof L);
-    L.b = b; L.left = 28; L.right = width - 28; L.x = L.left; L.y = 22;
+    L.b = b; L.left = 28; L.right = width - 28; L.x = L.left; L.y = 22; L.form = -1;
     L.line_empty = true; L.link = -1;
     L.fr = kmalloc(MAXD * sizeof *L.fr);
     L.nodes = kmalloc(MAXD * sizeof *L.nodes);
@@ -577,8 +632,17 @@ static void layout(browser_t *b, int width) {
             int tlen = e - tag;
             p = e < end ? e + 1 : end;
 
+            /* <template> : le « shadow DOM » déclaratif est affiché, comme dans un navigateur ; le reste est ignoré,
+             * en comptant les imbrications */
+            if (is(name, "template")) {
+                if (!close && !has_flag(tag, tlen, "shadowrootmode") && !has_flag(tag, tlen, "shadowroot")) {
+                    const char *q2 = skip_elem(p, end, "template");
+                    p = q2 ? q2 : end;
+                }
+                continue;
+            }
             /* balises dont le contenu est ignoré */
-            if (!close && (is(name, "script") || is(name, "style") || is(name, "svg") || is(name, "template") || is(name, "math"))) {
+            if (!close && (is(name, "script") || is(name, "style") || is(name, "svg") || is(name, "math"))) {
                 char endtag[24]; snprintf(endtag, sizeof endtag, "</%s", name);
                 int el = strlen(endtag);
                 while (p < end && strnicmp(p, endtag, el)) p++;
@@ -593,6 +657,7 @@ static void layout(browser_t *b, int width) {
             flush_word(&L);
             if (close) {
                 if (is(name, "br")) { if (L.line_empty) L.y += fnt(cur_font(&L))->height + 4; newline(&L, false); continue; }
+                if (is(name, "form")) L.form = -1;
                 close_to(&L, name, 0);
                 continue;
             }
@@ -615,8 +680,10 @@ static void layout(browser_t *b, int width) {
             css_style_t st;
             if (room) {
                 css_node(&L.nodes[L.depth], name, id, cls);
+                css_node_attrs(&L.nodes[L.depth], tag, tlen);
                 css_compute(sheet, L.nodes, L.depth, sty, L.st, L.right - L.left - L.indent, L.vw, &st);
             } else st = *L.st;
+            if (is(name, "noscript") && !b->montrer_noscript) st.hide = true;
             bool root_el = is(name, "html") || is(name, "body");
             if (!root_el && (st.hide || st.invisible || has_flag(tag, tlen, "hidden"))) {      /* élément masqué */
                 if (!vd) { const char *q2 = skip_elem(p, end, name); if (q2) p = q2; }
@@ -666,11 +733,41 @@ static void layout(browser_t *b, int width) {
             if (is(name, "input")) {
                 char v[80] = "", ty[20] = "";
                 attr(tag, tlen, "type", ty, sizeof ty);
-                if (is(ty, "hidden") || is(ty, "checkbox") || is(ty, "radio")) continue;
-                if ((attr(tag, tlen, "value", v, sizeof v) && v[0]) || (attr(tag, tlen, "placeholder", v, sizeof v) && v[0])) {
-                    char t[90]; snprintf(t, sizeof t, "[%s]", v); emit(&L, t, strlen(t), RGBA(20, 24, 40, 130)); L.space = true;
+                if (is(ty, "checkbox") || is(ty, "radio") || is(ty, "file")) continue;
+                if (is(ty, "submit") || is(ty, "image") || is(ty, "button") || is(ty, "reset")) {
+                    if (!attr(tag, tlen, "value", v, sizeof v) || !v[0]) snprintf(v, sizeof v, "%s", is(ty, "image") ? "OK" : "");
+                    if (!v[0]) continue;
+                    char cible[32];
+                    int ancien = L.link, lien = -1;
+                    if (L.form >= 0 && (is(ty, "submit") || is(ty, "image"))) {
+                        snprintf(cible, sizeof cible, "btos:envoyer:%d", L.form);
+                        lien = lien_ajouter(b, cible);
+                    }
+                    if (!L.line_empty) { L.x += 8; L.space = false; }
+                    L.link = lien; L.inline_bg = RGB(228, 231, 240); L.inline_rad = 8;
+                    emit(&L, v, strlen(v), INK);
+                    L.link = ancien; L.inline_bg = 0; L.inline_rad = 0; L.space = true; L.x += 6;
+                    continue;
                 }
+                poser_champ(&L, tag, tlen, ty, st.width);
                 continue;
+            }
+            if (is(name, "textarea")) {                      /* case de recherche de certains sites (Google) */
+                poser_champ(&L, tag, tlen, "text", st.width);
+                const char *q2 = skip_elem(p, end, "textarea");
+                if (q2) p = q2;
+                continue;
+            }
+            if (is(name, "form")) {
+                if (L.nform < MAX_FORMS) {
+                    formulaire_t *fo = &b->forms[L.nform];
+                    char m[8] = "";
+                    fo->action[0] = 0;
+                    attr(tag, tlen, "action", fo->action, sizeof fo->action);
+                    attr(tag, tlen, "method", m, sizeof m);
+                    fo->post = !stricmp(m, "post");
+                    L.form = L.nform++;
+                }
             }
             if (is(name, "select")) {                        /* liste déroulante : on montre le premier choix */
                 const char *q2 = skip_elem(p, end, "select");
@@ -774,19 +871,21 @@ static void layout(browser_t *b, int width) {
                 if (b->nruns && b->runs[b->nruns - 1].link >= 0 && !L.line_empty) L.space = true;
                 char href[480];
                 if (attr(tag, tlen, "href", href, sizeof href) && b->nlinks < 4000) {
-                    if (b->nlinks == b->cap_links) {
-                        int nc = b->cap_links ? b->cap_links * 2 : 128;
-                        char **nl = kmalloc(nc * sizeof *nl);
-                        if (b->links) { memcpy(nl, b->links, b->nlinks * sizeof *nl); kfree(b->links); }
-                        b->links = nl; b->cap_links = nc;
-                    }
-                    b->links[b->nlinks] = kmalloc(strlen(href) + 1);
-                    strcpy(b->links[b->nlinks], href);
-                    L.link = b->nlinks++;
+                    L.link = lien_ajouter(b, href);
                     L.link_css = st.color_set;
                     L.no_ul = st.no_underline;
                 }
                 continue;
+            }
+            if (is(name, "button") && L.form >= 0) {
+                char ty[12] = "";
+                attr(tag, tlen, "type", ty, sizeof ty);
+                if (!is(ty, "button") && !is(ty, "reset")) {
+                    char cible[32];
+                    snprintf(cible, sizeof cible, "btos:envoyer:%d", L.form);
+                    L.link = lien_ajouter(b, cible);
+                    L.no_ul = true; L.link_css = true;
+                }
             }
             if (is(name, "video")) {                     /* lecteur vidéo (flux BTV1 de la passerelle du PC) */
                 char src[480] = "", ws[12] = "", hs[12] = "", ds[12] = "";
@@ -854,6 +953,9 @@ static void page_stats(const char *h, int len, int *text, int *scripts) {
     *text = 0; *scripts = 0;
     for (int i = 0; i < len; i++) {
         if (h[i] != '<') { if ((uint8_t)h[i] > ' ') (*text)++; continue; }
+        if (!strnicmp(h + i, "<noscript", 9)) {          /* ne compte pas comme du contenu */
+            while (i < len && strnicmp(h + i, "</noscript", 10)) i++;
+        }
         if (!strnicmp(h + i, "<script", 7) || !strnicmp(h + i, "<style", 6)) {
             bool sc = !strnicmp(h + i, "<script", 7);
             if (sc) (*scripts)++;
@@ -871,6 +973,12 @@ static void page_stats(const char *h, int len, int *text, int *scripts) {
 /* Cherche <meta http-equiv="refresh" content="N;url=..."> : renvoie l'URL cible (navigateur sans JavaScript) */
 static bool meta_refresh(const char *h, int len, char *out, int max) {
     for (int i = 0; i + 10 < len && i < 200000; i++) {
+        /* une redirection placée dans <noscript> vise les navigateurs sans JavaScript (Google renvoie ainsi
+         * vers « activez JavaScript ») : on ne la suit pas */
+        if (!strnicmp(h + i, "<noscript", 9)) {
+            while (i + 10 < len && strnicmp(h + i, "</noscript", 10)) i++;
+            continue;
+        }
         if (strnicmp(h + i, "<meta", 5)) continue;
         int e = i; while (e < len && h[e] != '>') e++;
         bool refresh = false;
@@ -896,9 +1004,9 @@ static bool meta_refresh(const char *h, int len, char *out, int max) {
 static char *js_banner(const char *host, const char *html, int len, int *outlen) {
     char ban[2048];
     int n = snprintf(ban, sizeof ban,
-        "<h2>Ce site a besoin d'un JavaScript plus complet</h2>"
-        "<p>La connexion a réussi (%s). Ce site construit sa page avec beaucoup de JavaScript et d'interfaces du "
-        "navigateur (DOM, CSS, vidéo) que le moteur de BTOS ne gère pas encore. Voici ce qui a pu être affiché :</p><ul>", host);
+        "<h2>Page vide dans BTOS</h2>"
+        "<p>La connexion a réussi (%s), mais ce site construit toute sa page avec un JavaScript que BTOS ne gère pas "
+        "encore.</p><ul>", host);
     if (strstr(host, "google."))
         n += snprintf(ban + n, sizeof ban - n,
             "<li>Pour chercher sur le web, tapez vos mots-clés dans la barre d'adresse : "
@@ -939,6 +1047,8 @@ static void set_html(browser_t *b, const char *html, int len) {
         }
     b->scroll = 0;
     b->hover_link = -1;
+    b->nchamps = 0;
+    b->champ_actif = -1;
 }
 
 static void error_page(browser_t *b, const char *title, const char *msg, const char *url) {
@@ -1623,7 +1733,8 @@ static bool gateway_ok(void) {
 
 static void navigate(window_t *w, const char *input, bool push);
 
-/* feuilles de style de la page : balises <style> et fichiers <link rel="stylesheet"> (8 au plus, 3 Mo en tout) */
+/* feuilles de style de la page : balises <style> et fichiers <link rel="stylesheet"> (48 au plus, 6 Mo en
+ * tout, et pas plus de 40 s de chargement : au-delà on affiche avec ce qu'on a) */
 static bool css_tag_ok(const char *tag, int tlen) {
     char m[80];
     if (attr(tag, tlen, "media", m, sizeof m) && !strstr(m, "screen") && !strstr(m, "all") && strstr(m, "print")) return false;
@@ -1635,12 +1746,20 @@ static void load_styles(window_t *w, browser_t *b) {
     css_sheet_t *sh = css_new();
     char page[512]; strncpy(page, b->url, sizeof page);
     int files = 0, total = 0;
+    uint32_t depart = ticks;
     char *html = kmalloc(b->html_len + 1);                     /* copie : la page peut changer pendant un chargement */
     memcpy(html, b->html, b->html_len + 1);
     const char *h = html, *end = html + b->html_len;
     for (const char *p = h; p < end; p++) {
         if (*p != '<') continue;
         if (end - p > 4 && !strncmp(p, "<!--", 4)) { p += 4; while (p + 3 <= end && strncmp(p, "-->", 3)) p++; continue; }
+        /* les styles d'un <template> sont réservés à un composant isolé : les appliquer à toute la page la casse */
+        if (end - p > 10 && !strnicmp(p, "<template", 9) && !is_alnum(p[9])) {
+            const char *q = p + 9; while (q < end && *q != '>') q++;
+            const char *q2 = skip_elem(q < end ? q + 1 : end, end, "template");
+            p = q2 ? q2 - 1 : end - 1;
+            continue;
+        }
         if (end - p > 8 && !strnicmp(p, "<script", 7) && !is_alnum(p[7])) { p += 7; while (p + 9 <= end && strnicmp(p, "</script", 8)) p++; continue; }
         if (end - p > 7 && !strnicmp(p, "<style", 6) && !is_alnum(p[6])) {
             const char *t = p + 6, *q = t; while (q < end && *q != '>') q++;
@@ -1659,17 +1778,25 @@ static void load_styles(window_t *w, browser_t *b) {
             attr(t, tl, "rel", rel, sizeof rel);
             for (char *c = rel; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
             if (!strstr(rel, "stylesheet") || strstr(rel, "alternate") || !css_tag_ok(t, tl)) continue;
-            if (!attr(t, tl, "href", href, sizeof href) || files >= 8 || total > (3 << 20)) continue;
+            if (!attr(t, tl, "href", href, sizeof href) || files >= 48 || total > (6 << 20) || ticks - depart > 4000) continue;
             if (!url_resolve(page, href, u, sizeof u) || !url_split(u, host, &port, path, &https)) continue;
             files++;
             snprintf(b->status, sizeof b->status, "Chargement de la mise en page (%d)...", files);
             wm_dirty(); wm_pump();
             if (!wm_alive(w)) { kfree(html); css_free(sh); return; }
-            http_resp_t r;
-            bool got = http_get(host, port, path, https, &r);
-            if (!wm_alive(w)) { if (got) kfree(r.body); kfree(html); css_free(sh); return; }
-            if (got && r.status == 200 && r.len > 0) { css_parse(sh, (char *)r.body, r.len); total += r.len; }
-            if (got) kfree(r.body);
+            for (int saut = 0; saut < 3; saut++) {             /* une feuille peut être redirigée */
+                http_resp_t r;
+                bool got = http_get(host, port, path, https, &r);
+                if (!wm_alive(w)) { if (got) kfree(r.body); kfree(html); css_free(sh); return; }
+                if (got && r.status == 200 && r.len > 0) { css_parse(sh, (char *)r.body, r.len); total += r.len; }
+                char suite[512];
+                bool redirige = got && r.status >= 300 && r.status < 400 && r.location[0]
+                                && url_resolve(u, r.location, suite, sizeof suite);
+                if (got) kfree(r.body);
+                if (!redirige) break;
+                strncpy(u, suite, sizeof u);
+                if (!url_split(u, host, &port, path, &https)) break;
+            }
         }
     }
     kfree(html);
@@ -1788,7 +1915,8 @@ static void load(window_t *w, const char *url_in) {
             const char *ph = jh ? jh : (char *)r.body; int plen = jh ? jl : r.len;
             int text2, scripts2;
             page_stats(ph, plen, &text2, &scripts2);
-            if ((scripts >= 3 && text2 < 400) || (scripts >= 15 && text2 < 3000)) {
+            b->montrer_noscript = text2 < 200;
+            if (scripts >= 3 && text2 < 80) {
                 int nl; char *h = js_banner(host, ph, plen, &nl);
                 set_html(b, h, nl); kfree(h);
             } else set_html(b, ph, plen);
@@ -1888,6 +2016,17 @@ static void navigate(window_t *w, const char *input, bool push) {
         char enc[400]; url_encode(input, enc, sizeof enc);
         snprintf(url, sizeof url, "https://lite.duckduckgo.com/lite/?q=%s", enc);
     } else snprintf(url, sizeof url, "https://%s", input);
+    /* les résultats de Google exigent un JavaScript complet : on fait la même recherche sur DuckDuckGo Lite */
+    if (starts(url, "https://www.google.") && strstr(url, "/search?")) {
+        const char *q = strstr(url, "?q=");
+        if (!q) q = strstr(url, "&q=");
+        if (q) {
+            char mots[400]; int n = 0;
+            for (q += 3; *q && *q != '&' && n < (int)sizeof mots - 1; q++) mots[n++] = *q;
+            mots[n] = 0;
+            if (n) snprintf(url, sizeof url, "https://lite.duckduckgo.com/lite/?q=%s", mots);
+        }
+    }
     if (push) {
         if (b->pos < b->nhist - 1) b->nhist = b->pos + 1;
         if (b->nhist == 32) { memmove(b->hist[0], b->hist[1], 31 * 512); b->nhist--; }
@@ -1895,6 +2034,7 @@ static void navigate(window_t *w, const char *input, bool push) {
         b->pos = b->nhist++;
     }
     b->addr_focus = false;
+    b->champ_actif = -1;
     b->gen++;
     load(w, url);
     if (wm_alive(w)) snprintf(w->title, sizeof w->title, "%s - Navigateur", b->title[0] ? b->title : b->url);
@@ -2005,7 +2145,7 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
     for (int i = 0; i < (b->yt ? 0 : b->nruns); i++) {
         run_t *rn = &b->runs[i];
         int y = pr.y + rn->y - b->scroll;
-        if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO || rn->font == F_BOX) ? rn->h : 40) < pr.y) continue;
+        if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO || rn->font == F_BOX || rn->font == F_FIELD) ? rn->h : 40) < pr.y) continue;
         if (rn->font == F_BOX) {                                     /* fond d'un bloc (background) */
             if (rn->h > 0) {
                 if (rn->radius) fill_round(&pc, pr.x + rn->x, y, rn->w, rn->h, rn->radius, rn->color);
@@ -2014,6 +2154,24 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
             continue;
         }
         if (rn->font == F_VIDEO) { video_draw(b->vid, &pc, pr.x + rn->x, y, rn->w, rn->h); continue; }
+        if (rn->font == F_FIELD) {                                   /* case de saisie */
+            champ_t *ch = &b->champs[rn->off];
+            bool actif = b->champ_actif == rn->off && !b->addr_focus;
+            int x = pr.x + rn->x;
+            fill_round(&pc, x, y, rn->w, rn->h, 8, RGB(255, 255, 255));
+            stroke_round(&pc, x, y, rn->w, rn->h, 8, actif ? ACC : RGBA(20, 24, 40, 90));
+            char montre[256];
+            strncpy(montre, ch->val, sizeof montre);
+            if (ch->secret) { int n = 0; for (const char *q = ch->val; *q; q++) if ((*q & 0xC0) != 0x80) montre[n++] = '*'; montre[n] = 0; }
+            const char *aff = montre;
+            while (*aff && text_width(font_ui, aff) > rn->w - 20) { aff++; while ((*aff & 0xC0) == 0x80) aff++; }  /* on voit la fin */
+            surface_t ci = pc;                                       /* rien ne dépasse de la case */
+            int y0 = y + (rn->h - font_ui->height) / 2;
+            if (ch->val[0]) draw_text(&ci, font_ui, x + 8, y0, aff, INK);
+            else if (ch->aide[0] && !actif) draw_text(&ci, font_ui, x + 8, y0, ch->aide, RGBA(20, 24, 40, 110));
+            if (actif) fill_rect(&ci, x + 9 + text_width(font_ui, ch->val[0] ? aff : ""), y + 6, 2, rn->h - 12, ACC);
+            continue;
+        }
         if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, 1, RGBA(20, 24, 40, 50)); continue; }
         if (rn->font == F_BULLET) { fill_circle(&pc, pr.x + rn->x + 3, y, 3, ACC); continue; }
         if (rn->font == F_IMG) { draw_img(&pc, &b->imgs[rn->off], pr.x + rn->x, y, rn->w, rn->h, rn->link >= 0 && rn->link == b->hover_link); continue; }
@@ -2044,7 +2202,7 @@ static void browser_paint(window_t *w, surface_t *s, rect_t c) {
     /* barre d'état */
     const char *st = b->status;
     char tmp[200];
-    if (b->hover_link >= 0 && b->hover_link < b->nlinks) { char u[512]; if (url_resolve(b->url, b->links[b->hover_link], u, sizeof u)) { snprintf(tmp, sizeof tmp, "%s", u); st = tmp; } }
+    if (b->hover_link >= 0 && b->hover_link < b->nlinks) { char u[512]; if (url_resolve(b->url, b->links[b->hover_link], u, sizeof u)) { snprintf(tmp, sizeof tmp, "%s", starts(u, "btos:envoyer:") ? "Envoyer le formulaire" : u); st = tmp; } }
     draw_text(s, font_ui, c.x + 10, c.y + c.h - 21, st, RGBA(20, 24, 40, 170));
 
     /* titre de la fenêtre */
@@ -2078,6 +2236,41 @@ static void go_history(window_t *w, int delta) {
     navigate(w, u, false);
 }
 
+/* envoie un formulaire (méthode GET : les valeurs vont dans l'adresse) */
+static void envoyer(window_t *w, int form) {
+    browser_t *b = w->data;
+    if (form < 0 || form >= MAX_FORMS) {                 /* case sans formulaire : on cherche ce qui est tapé */
+        if (b->champ_actif >= 0 && b->champs[b->champ_actif].val[0]) {
+            char q[256]; strncpy(q, b->champs[b->champ_actif].val, sizeof q);
+            navigate(w, q, true);
+        }
+        return;
+    }
+    formulaire_t *fo = &b->forms[form];
+    /* la recherche de DuckDuckGo Lite envoie en « POST » mais accepte la même requête dans l'adresse */
+    if (fo->post && !strstr(b->url, "duckduckgo.com/")) {   /* connexions, commentaires : pas encore */
+        snprintf(b->status, sizeof b->status, "Ce formulaire (envoi « POST ») n'est pas encore pris en charge.");
+        wm_dirty();
+        return;
+    }
+    char url[512];
+    if (!fo->action[0] || !url_resolve(b->url, fo->action, url, sizeof url)) strncpy(url, b->url, sizeof url);
+    for (char *c = url; *c; c++) if (*c == '?' || *c == '#') { *c = 0; break; }
+    int n = strlen(url);
+    char sep = '?';
+    for (int i = 0; i < b->nchamps && n < (int)sizeof url - 8; i++) {
+        champ_t *c = &b->champs[i];
+        if (c->form != form || !c->nom[0]) continue;
+        char nom[200], val[400];
+        url_encode(c->nom, nom, sizeof nom);
+        url_encode(c->val, val, sizeof val);
+        if ((int)(strlen(nom) + strlen(val)) + n + 3 >= (int)sizeof url) continue;
+        n += snprintf(url + n, sizeof url - n, "%c%s=%s", sep, nom, val);
+        sep = '&';
+    }
+    navigate(w, url, true);
+}
+
 static void browser_mouse(window_t *w, int ev, int x, int y) {
     browser_t *b = w->data;
     if (ev != EV_DOWN && ev != EV_DBLCLICK) return;
@@ -2086,10 +2279,17 @@ static void browser_mouse(window_t *w, int ev, int x, int y) {
     if (in_r(btn_fwd(), x, y)) { go_history(w, 1); return; }
     if (in_r(btn_reload(), x, y)) { char u[512]; strncpy(u, b->url, sizeof u); navigate(w, u, false); return; }
     if (in_r(btn_home(), x, y)) { navigate(w, HOME, true); return; }
-    if (in_r(addr_rect(c), x, y)) { b->addr_focus = true; b->addr_fresh = true; return; }
+    if (in_r(addr_rect(c), x, y)) { b->addr_focus = true; b->addr_fresh = true; b->champ_actif = -1; return; }
     b->addr_focus = false;
     rect_t pr = page_rect(c);
     if (b->yt && yt_click(w, b, pr, x, y)) return;
+    b->champ_actif = -1;
+    for (int i = 0; i < b->nruns; i++) {               /* clic dans une case de saisie */
+        run_t *rn = &b->runs[i];
+        if (rn->font != F_FIELD) continue;
+        int rx = pr.x + rn->x, ry = pr.y + rn->y - b->scroll;
+        if (x >= rx && x < rx + rn->w && y >= ry && y < ry + rn->h && y >= pr.y) { b->champ_actif = rn->off; wm_dirty(); return; }
+    }
     for (int i = 0; i < b->nruns; i++) {               /* clic sur le lecteur vidéo */
         run_t *rn = &b->runs[i];
         if (rn->font != F_VIDEO) continue;
@@ -2098,6 +2298,12 @@ static void browser_mouse(window_t *w, int ev, int x, int y) {
     }
     int l = link_at(b, pr, x, y);
     if (l >= 0 && l < b->nlinks) {
+        if (starts(b->links[l], "btos:envoyer:")) {
+            int n = 0;
+            for (const char *p = b->links[l] + 13; *p >= '0' && *p <= '9'; p++) n = n * 10 + *p - '0';
+            envoyer(w, n);
+            return;
+        }
         char u[512];
         if (url_resolve(b->url, b->links[l], u, sizeof u)) navigate(w, u, true);
     }
@@ -2131,6 +2337,21 @@ static void browser_key(window_t *w, int k) {
             b->addr[b->addr_len] = 0;
         }
         return;
+    }
+    if (b->champ_actif >= 0 && b->champ_actif < b->nchamps) {     /* on tape dans une case de la page */
+        champ_t *c = &b->champs[b->champ_actif];
+        int n = strlen(c->val);
+        if (k == '\n') { envoyer(w, c->form); return; }
+        if (k == 27) { b->champ_actif = -1; return; }
+        if (k == '\b') { while (n > 0 && ((uint8_t)c->val[n - 1] & 0xC0) == 0x80) n--; if (n) n--; c->val[n] = 0; return; }
+        if (k >= 32 && k < 256) {
+            if (n < (int)sizeof c->val - 3) {
+                if (k < 0x80) c->val[n++] = k;
+                else { c->val[n++] = 0xC0 | (k >> 6); c->val[n++] = 0x80 | (k & 0x3F); }
+                c->val[n] = 0;
+            }
+            return;
+        }
     }
     if (b->yt && yt_key(w, b, k)) return;             /* recherche YouTube tapée directement */
     if (k == KEY_DOWN) b->scroll += 40;

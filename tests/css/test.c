@@ -31,6 +31,36 @@ static css_style_t style_of(css_sheet_t *s, const char *path, const char *inl, i
     return sty[n - 1];
 }
 
+/* sélecteurs d'attribut, :not(), :is(), <details> replié */
+static void essais_attributs(void) {
+    css_sheet_t *s = css_new();
+    const char *f = "[slot=dropdown]{display:none} a[href^=\"https\"]{color:#ff0000} p:not(.vu){display:none}"
+                    "x-menu:not([ouvert],:focus-within) li{display:none} :is(h2,h3).rouge{color:#00ff00}"
+                    "b[data-t~=gras]{color:#0000ff} :root[data-theme=dark]{--fond:#000000} i:not(:hover){color:#123456}";
+    css_parse(s, f, strlen(f));
+    css_node_t st[4]; css_style_t root, o[4];
+    css_root_style(&root, 0xFF111111);
+    #define NOEUD(i, tag, cls, attrs) do { css_node(&st[i], tag, "", cls); css_node_attrs(&st[i], attrs, strlen(attrs)); \
+        css_compute(s, st, i, 0, (i) ? &o[(i) - 1] : &root, 800, 1000, &o[i]); } while (0)
+    NOEUD(0, "div", "", " slot=\"dropdown\""); CHECK(o[0].hide, "[slot=dropdown] masque");
+    NOEUD(0, "div", "", " slot=\"autre\"");    CHECK(!o[0].hide, "autre valeur non masquée");
+    NOEUD(0, "a", "", " href=\"https://x\"");  CHECK(o[0].color == 0xFFFF0000, "[href^=https]");
+    NOEUD(0, "a", "", " href=\"http://x\"");   CHECK(o[0].color != 0xFFFF0000, "[href^=https] ne prend pas http");
+    NOEUD(0, "p", "", "");                        CHECK(o[0].hide, "p:not(.vu)");
+    NOEUD(0, "p", "vu", " class=\"vu\"");      CHECK(!o[0].hide, "p.vu reste visible");
+    NOEUD(0, "x-menu", "", ""); NOEUD(1, "li", "", "");        CHECK(o[1].hide, "menu fermé");
+    NOEUD(0, "x-menu", "", " ouvert"); NOEUD(1, "li", "", ""); CHECK(!o[1].hide, "menu ouvert");
+    NOEUD(0, "h3", "rouge", "");                  CHECK(o[0].color == 0xFF00FF00, ":is(h2,h3)");
+    NOEUD(0, "b", "", " data-t=\"un gras\"");  CHECK(o[0].color == 0xFF0000FF, "~= mot");
+    NOEUD(0, "b", "", " data-t=\"grasse\"");   CHECK(o[0].color != 0xFF0000FF, "~= pas un morceau");
+    NOEUD(0, "i", "", "");                        CHECK(o[0].color == 0xFF123456, ":not(:hover)");
+    NOEUD(0, "details", "", ""); NOEUD(1, "ul", "", "");       CHECK(o[1].hide, "details fermé");
+    NOEUD(0, "details", "", ""); NOEUD(1, "summary", "", "");  CHECK(!o[1].hide, "summary visible");
+    NOEUD(0, "details", "", " open"); NOEUD(1, "ul", "", "");  CHECK(!o[1].hide, "details ouvert");
+    NOEUD(0, "div", "", " popover");              CHECK(o[0].hide, "popover replié");
+    css_free(s);
+}
+
 int main(void) {
     css_sheet_t *s = css_new();
     const char *css =
@@ -107,6 +137,7 @@ int main(void) {
     t = style_of(s, "html body pre code", 0, 1000);
     CHECK(t.mono && t.pre, "pre");
 
+    essais_attributs();
     printf("%d/%d tests réussis (%d règles)\n", total - fails, total, css_rule_count(s));
     css_free(s);
     return fails != 0;
