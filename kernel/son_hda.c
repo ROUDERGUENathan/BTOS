@@ -39,7 +39,7 @@
 #define NBUF      32
 #define TRAMES_BUF 2048
 #define TRAMES    (NBUF * TRAMES_BUF)   /* tampon circulaire : 1,36 s à 48 kHz */
-#define MARGE     1024                  /* silence lu après la fin avant d'arrêter la carte */
+#define MARGE     4096                  /* silence lu après la fin, pour ne pas couper ce qu'elle a en réserve */
 #define NDAC      4
 
 typedef struct { uint32_t adresse, adresse_haute, taille, drapeaux; } __attribute__((packed)) bdl_t;
@@ -319,7 +319,6 @@ int hda_init(void) {
     }
     present = true;
     hda_set_rate(48000);
-    regler_volume();
     return 1;
 }
 
@@ -340,6 +339,7 @@ uint32_t hda_set_rate(uint32_t hz) {
         FORMAT(dac[i].nid, format);
         ORDRE(dac[i].nid, 0x706, FLUX << 4);
     }
+    regler_volume();                    /* un codec peut remettre le gain à fond au changement de format */
     return frequence;
 }
 
