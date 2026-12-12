@@ -70,7 +70,7 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 | Multitâche (plusieurs programmes en même temps) | | ordonnanceur + changement de contexte |
 | Anneau 3 pour les .exe + appels système | | un .exe qui plante ne doit plus faire planter l'OS |
 | Pilote disque (ATA/AHCI) + système de fichiers FAT32 | LilBull04 (+ son Claude) | IDE + SATA (AHCI) + clés USB (xHCI) + FAT32 + installation faits (v0.11) ; clavier, souris, hubs USB et clés exFAT faits ; restent NVMe, hubs USB 3 (SuperSpeed), UEFI |
-| Démarrage UEFI (PCs récents) | | aujourd'hui : BIOS/Legacy uniquement |
+| Démarrage UEFI (PCs récents) | Nathan (+ son Claude) | CD/clé : fait (QEMU/OVMF) ; restent installation UEFI et vrai PC |
 
 ## v0.3 — vrais programmes Windows
 | Tâche | Qui | Notes |

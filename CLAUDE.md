@@ -29,7 +29,7 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   du noyau Linux monté par udisks : `tests/exfat/lancer.sh`, et vérifié par `tests/exfat/verif.py`).
   Disque installé : MBR (boot/mbr.asm), secteur 1 = table « BTOSBOOT », secteurs 2–62 = boot/etape2.asm (lit le
   noyau ELF et l'initrd, mode VESA, infos Multiboot), noyau au secteur 64, partition FAT32 à partir du secteur 32768 (16 Mo).
-  BIOS (Legacy) seulement, pas d'UEFI ni de NVMe pour l'instant.
+  L'installation est BIOS (Legacy) seulement ; le CD ou la clé démarrent aussi en UEFI (grub-efi-amd64-bin). Pas de NVMe.
 - USB : usb.c (xHCI sans IRQ ; hubs USB 2 et 1.1 en cascade, 5 étages, avec « route string » et TT ; pas la partie
   SuperSpeed des hubs USB 3) : claviers et souris en protocole « boot » (rapports traduits en codes PS/2
   et passés à `kbd_inject` / `mouse_inject`, répétition des touches faite par logiciel, lus par `usb_poll` à chaque
@@ -41,10 +41,11 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
 - .exe : `pe.c` charge le PE32, applique les relocalisations et relie les imports à la table `exports[]`.
   **Ajouter une fonction Win32** = écrire `static ... WINAPI k_Nom(...)` + une ligne dans `exports[]`.
   Un .exe dont un import manque est refusé avec la liste des fonctions manquantes.
-- Réseau : net.c (RTL8139 interrogée en boucle, pas d'IRQ). Les attentes réseau appellent `net_idle` (= `wm_pump`)
+- Son : son.c (AC97) et son_hda.c (Intel HD Audio), même interface son.h. Arrêt : acpi.c.
+- Réseau : net.c (RTL8139) et e1000.c (Intel PRO/1000), interrogées en boucle, pas d'IRQ. Les attentes réseau appellent `net_idle` (= `wm_pump`)
   pour que l'interface reste fluide. TCP client : une seule connexion à la fois.
 - HTTPS : crypto.c (primitives testées contre les vecteurs de référence) + tls.c (TLS 1.3 client). `http_get(..., https, ...)`.
-  Les certificats ne sont PAS encore vérifiés : ne jamais présenter la connexion comme « sûre » dans l'interface.
+  Les certificats sont vérifiés (x509.c, pk.c, racines.h), sans révocation ; code non relu par une personne.
 - Navigateur : browser.c, analyse HTML tolérante → liste de « runs » (morceaux de texte positionnés), recalculée si la largeur change.
 - JavaScript : js.c (sans dépendance au noyau, testable sur PC avec `tests/js/lancer.sh`). Mémoire en « arène »
   libérée d'un coup ; limites : 8 millions d'étapes, 70 appels imbriqués. Dans le noyau, toujours passer par

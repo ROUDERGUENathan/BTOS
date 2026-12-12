@@ -13,7 +13,7 @@ de **vrais programmes Windows (.exe)**.
 - **Moteur graphique maison** : anti-crénelage, coins arrondis, ombres, flou, texte lissé.
 - **Bureau « verre »** : fenêtres déplaçables, redimensionnables, agrandir/réduire/fermer, dock, menu Démarrer (bouton prisme ou touche Windows), icônes du bureau, horloge.
 - **Réseau maison** : pilote de carte Realtek RTL8139, pile TCP/IP écrite de zéro (Ethernet, ARP, IPv4, ICMP, UDP, DHCP, DNS, TCP, HTTP/1.1). Commandes `reseau` et `ping` (latence à la milliseconde, utile pour les jeux en ligne).
-- **HTTPS (TLS 1.3) écrit de zéro** : SHA-256, HMAC/HKDF, échange de clés X25519, AES-128-GCM et ChaCha20-Poly1305. Les sites https s'ouvrent (cadenas orange : chiffré, certificat pas encore vérifié).
+- **HTTPS (TLS 1.3) écrit de zéro** : SHA-256, HMAC/HKDF, échange de clés X25519, AES-128-GCM et ChaCha20-Poly1305. Le certificat du site est vérifié (RSA et ECDSA, autorités racines) : cadenas vert, connexion refusée sinon.
 - **Moteur JavaScript écrit de zéro** : variables, fonctions et fermetures, objets, tableaux, classes et héritage, déstructuration, gabarits, exceptions, JSON, Math… Il donne les mêmes résultats que Node.js sur nos tests (`tests/js/`). Console dans le Terminal (`js`) et scripts des pages web (`document.write`, `getElementById`, `alert`).
 - **BTIA, l'IA de BTOS** : fenêtre de discussion (réponses en direct, historique, choix du modèle) et commande `ia` dans le Terminal. L'IA tourne sur le PC avec Ollama ; rien ne part sur Internet. BTIA **agit sur tout BTOS** grâce à 13 outils : lire/écrire/supprimer des fichiers, lancer des commandes du Terminal, exécuter du JavaScript, ouvrir des applications, fichiers et pages web, lister/fermer des fenêtres, changer le fond d'écran, le clavier ou le fuseau, infos système, notifications, éteindre/redémarrer. Supprimer, éteindre et redémarrer demandent ta confirmation.
 - **Écran distant (vrai YouTube)** : client VNC écrit de zéro. BTOS affiche en direct l'écran d'un vrai Chrome lancé sur le PC hôte et lui envoie souris, molette et clavier. C'est Chrome (sur le PC) qui affiche YouTube : BTOS montre son écran. Voir « Le vrai YouTube » plus bas.
@@ -21,6 +21,8 @@ de **vrais programmes Windows (.exe)**.
 - **Images JPEG** décodées par BTOS et affichées dans les pages (coins arrondis, cliquables).
 - **Navigateur web BTOS** : écrit de zéro, thème verre, barre d'adresse (adresse ou recherche), liens, historique, molette, titres, listes, texte préformaté, accents.
 - **Fluidité** : le curseur est dessiné directement à l'écran, un mouvement de souris ne recompose plus tout le bureau.
+- **Matériel des PC récents** : démarrage BIOS et UEFI 64 bits, extinction et redémarrage ACPI, réseau Realtek RTL8139 et Intel PRO/1000, son AC97 et Intel HD Audio, disques IDE et SATA, clavier, souris et clés USB.
+- **Réglages rapides** (en haut à droite) : volume, luminosité, mode nuit, style, clavier, mode avion, verrouillage, arrêt.
 - **Applications** : Terminal, Fichiers, Navigateur, Bloc-notes, À propos.
 - **Programmes Windows (.exe)** : chargeur PE32 + 21 fonctions Win32 réécrites (console, mémoire, temps, `MessageBoxA`). Deux .exe de démonstration, compilés avec le compilateur Windows standard (MinGW).
 
@@ -30,13 +32,13 @@ de **vrais programmes Windows (.exe)**.
 
 ## Limites actuelles (à lire)
 
-- **Certificats pas encore vérifiés** : la connexion HTTPS est chiffrée, mais BTOS ne vérifie pas encore que le site
-  est bien celui qu'il prétend être (signatures RSA/ECDSA + autorités racines). Ne saisissez pas de mot de passe.
+- **Certificats** : pas de liste de révocation. Le code de sécurité n'a pas été relu par une personne : ne saisissez pas de mot de passe.
+- **Vrai PC** : tout est vérifié dans QEMU seulement. Secure Boot à désactiver, pas de Wi-Fi ni de NVMe, installation en BIOS seulement.
 - **Sites en TLS 1.2 uniquement** : pas encore pris en charge (la grande majorité des sites acceptent TLS 1.3).
 - **JavaScript partiel** : pas encore d'expressions régulières, de Promise/async réels, ni de DOM complet ; pas de CSS ni de vidéo. Les très gros sites (YouTube, réseaux sociaux) ne s'affichent donc pas encore.
 - **Jeux en ligne** : les jeux Windows ont besoin de DirectX/OpenGL, de pilotes de carte graphique et de
   centaines de fonctions Win32 qui n'existent pas encore. Le réseau et la mesure de latence sont la première brique.
-- Carte réseau prise en charge : Realtek RTL8139 (proposée par QEMU). Les cartes Intel (e1000, utilisée par VirtualBox) et les cartes récentes viendront ensuite.
+- Cartes réseau prises en charge : Realtek RTL8139 et Intel PRO/1000 (QEMU, VirtualBox). Les cartes récentes viendront ensuite.
 
 ## BTIA, l'IA locale
 
@@ -94,14 +96,16 @@ Sous Linux, WSL (Windows) ou macOS avec les outils suivants :
 ```bash
 # Debian / Ubuntu / WSL
 sudo apt install build-essential nasm grub-pc-bin grub-common xorriso mtools qemu-system-x86 gcc-mingw-w64-i686
+# pour que l'ISO démarre aussi en UEFI :
+sudo apt install grub-efi-amd64-bin
 
 make        # produit build/btos.iso
 make run    # lance l'ISO dans QEMU (1 Go de mémoire, réseau)
 ```
 
 L'ISO peut aussi être démarrée dans VirtualBox / VMware (type « Other 32-bit », 256 Mo de RAM)
-ou gravée sur une clé USB pour un vrai PC en mode BIOS/Legacy.
-Pour avoir Internet dans BTOS, utilisez QEMU (`make run`) : VirtualBox ne propose pas encore de carte compatible.
+ou gravée sur une clé USB pour un vrai PC (BIOS, ou UEFI 64 bits avec `grub-efi-amd64-bin`).
+Dans VirtualBox, choisissez la carte « Intel PRO/1000 MT Desktop » (pas encore essayé).
 
 ## Organisation
 
