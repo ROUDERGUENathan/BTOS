@@ -1,5 +1,6 @@
 /* BTOS — initialisation du processeur : GDT, IDT, contrôleur d'interruptions (PIC) */
 #include "kernel.h"
+#include "plantage.h"
 
 typedef struct { uint16_t limit_lo, base_lo; uint8_t base_mid, access, gran, base_hi; } __attribute__((packed)) gdt_entry_t;
 typedef struct { uint16_t limit; uint32_t base; } __attribute__((packed)) table_ptr_t;
@@ -48,7 +49,8 @@ void isr_dispatch(regs_t *r) {
     if (r->num < 32) {
         kprintf("\nException %u (%s) err=%x eip=%p\n", r->num,
                 r->num < 15 ? exc_names[r->num] : "?", r->err, r->eip);
-        panic("exception processeur");
+        plantage_registres(r);
+        panic(r->num < 15 ? exc_names[r->num] : "exception processeur");
     }
     int irq = r->num - 32;
     if (irq_handlers[irq]) irq_handlers[irq](r);
