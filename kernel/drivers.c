@@ -57,7 +57,7 @@ static const char qw_hi[0x58] = {
 };
 
 bool kbd_azerty = true;
-static bool shift, caps, altgr, ext, dead_circ, dead_trema;
+static bool shift, caps, altgr, ctrl, ext, dead_circ, dead_trema;
 static int kbuf[64];
 static volatile int khead, ktail;
 
@@ -83,6 +83,7 @@ static void kbd_scancode(uint8_t sc) {
     if (ext) {
         ext = false;
         if (sc == 0x38) { altgr = !rel; return; }
+        if (sc == 0x1D) { ctrl = !rel; return; }
         if (rel) return;
         switch (sc) {
         case 0x48: kpush(KEY_UP); break;    case 0x50: kpush(KEY_DOWN); break;
@@ -94,6 +95,7 @@ static void kbd_scancode(uint8_t sc) {
         return;
     }
     if (sc == 0x2A || sc == 0x36) { shift = !rel; return; }
+    if (sc == 0x1D) { ctrl = !rel; return; }
     if (rel) return;
     if (sc == 0x3A) { caps = !caps; return; }
     if (sc >= 0x58) return;
@@ -109,6 +111,10 @@ static void kbd_scancode(uint8_t sc) {
         if (caps && !shift && l >= 0xE0 && !hi[sc]) c = l - 0x20;  /* é -> É avec Verr. Maj */
     }
     if (!c) return;
+    if (ctrl && !altgr) {                              /* raccourcis du navigateur */
+        int l = c | 32;
+        if (l == 'k' || l == 't' || l == 'w' || l == 'l') { kpush(KEY_CTRL + l); return; }
+    }
     if (kbd_azerty && !altgr && sc == 0x1A) {          /* touches mortes */
         if (c == '^') { dead_circ = true; return; }
         if (c == 0xA8) { dead_trema = true; return; }

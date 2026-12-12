@@ -11,7 +11,7 @@
 #include "vfs.h"
 #include "video.h"
 #include "css.h"
-#include "btnav_logo.h"
+#include "btnav.h"
 
 static const uint32_t INK = RGB(20, 24, 40);
 static const uint32_t LINK = RGB(60, 90, 230);
@@ -37,7 +37,10 @@ typedef struct ytpage ytpage_t;              /* vue YouTube (voir plus bas) */
 typedef struct { char nom[64], val[256], aide[80]; int8_t form; uint8_t cache, secret; } champ_t;
 typedef struct { char action[400]; bool post; } formulaire_t;
 
-typedef struct {
+struct browser {
+    window_t *w;
+    bool mort, lecture, interne, images_reste;   /* onglet fermé ; mode lecture ; page btos: dessinée par btnav.c */
+    int largeur;                           /* largeur à laquelle la page est affichée */
     char url[512], title[128];
     char *html; int html_len;
     /* mise en page */
@@ -62,9 +65,10 @@ typedef struct {
     bool montrer_noscript;                 /* page presque vide : on montre quand même les <noscript> */
     champ_t champs[MAX_CHAMPS]; int nchamps, champ_actif;    /* champ_actif : -1 si aucune case choisie */
     formulaire_t forms[MAX_FORMS];
-    bool accueil, erreur;                  /* page d'accueil BTNav ; page d'erreur de BTNav */
-    char acc_q[256]; int acc_n, acc_survol;  /* recherche tapée sur l'accueil et zone survolée */
-} browser_t;
+    bool erreur;                           /* page d'erreur de BTNav */
+};
+
+static void navigate(browser_t *b, const char *input, bool push);
 
 static const font_t *fnt(int f) {
     switch (f) { case F_BOLD: return font_bold; case F_H1: return font_big; case F_H2: return font_h2; case F_MONO: return font_mono; }
@@ -72,7 +76,6 @@ static const font_t *fnt(int f) {
 }
 
 /* ================================================================ pages internes */
-static const char *home_html = "<title>Accueil</title>";   /* le dessin est fait par acc_dessiner */
 
 /* ================================================================ outils URL */
 static bool starts(const char *s, const char *p) { return !strnicmp(s, p, strlen(p)); }
@@ -703,6 +706,16 @@ static void layout(browser_t *b, int width) {
     b->title[0] = 0;
     b->page_bg = 0;
     const css_sheet_t *sheet = sheet_of(b);
+    if (b->lecture) {
+        static css_sheet_t *lect;
+        if (!lect) {
+            static const char regles[] = "nav,header,footer,aside,button,iframe,[role=navigation],[role=banner],[role=complementary],"
+                                         "[role=dialog],[aria-hidden=true]{display:none}";
+            lect = css_new();
+            css_parse(lect, regles, sizeof regles - 1);
+        }
+        sheet = lect;
+    }
     lay_t L; memset(&L, 0, sizeof L);
     L.b = b; L.left = 28; L.right = width - 28; L.x = L.left; L.y = 22; L.form = -1;
     L.line_empty = true; L.link = -1;
@@ -1168,7 +1181,7 @@ static void set_html(browser_t *b, const char *html, int len) {
     b->hover_link = -1;
     b->nchamps = 0;
     b->champ_actif = -1;
-    b->accueil = false; b->erreur = false;
+    b->interne = false; b->erreur = false;
 }
 
 static void error_page(browser_t *b, const char *title, const char *msg, const char *url) {
@@ -1761,8 +1774,6 @@ static void yt_render(browser_t *b, surface_t *s, rect_t pr) {
     }
 }
 
-static void navigate(window_t *w, const char *input, bool push);
-
 static void yt_search(window_t *w, browser_t *b) {
     ytpage_t *y = b->yt;
     if (!y->sql) return;
@@ -1770,7 +1781,7 @@ static void yt_search(window_t *w, browser_t *b) {
     url_encode(y->sq, enc, sizeof enc);
     snprintf(u, sizeof u, "https://www.youtube.com/results?search_query=%s", enc);
     y->sfocus = false;
-    navigate(w, u, true);
+    navigate(b, u, true);
 }
 
 /* touche tapée dans la barre de recherche YouTube ; vrai si traitée */
@@ -1812,15 +1823,15 @@ static bool yt_click(window_t *w, browser_t *b, rect_t pr, int x, int y) {
         char u[512];
         switch (h->kind) {
         case H_PLAYER: video_click(b->vid, rx - h->r.x, ry - h->r.y, h->r.w, h->r.h); return true;
-        case H_CARD: snprintf(u, sizeof u, "https://www.youtube.com/watch?v=%s", yp->cards[h->arg].id); navigate(w, u, true); return true;
-        case H_LOGO: navigate(w, "https://www.youtube.com/", true); return true;
-        case H_QUAL: snprintf(u, sizeof u, "https://www.youtube.com/watch?v=%s&q=%s", yp->vid, yt_quals[h->arg]); navigate(w, u, false); return true;
+        case H_CARD: snprintf(u, sizeof u, "https://www.youtube.com/watch?v=%s", yp->cards[h->arg].id); navigate(b, u, true); return true;
+        case H_LOGO: navigate(b, "https://www.youtube.com/", true); return true;
+        case H_QUAL: snprintf(u, sizeof u, "https://www.youtube.com/watch?v=%s&q=%s", yp->vid, yt_quals[h->arg]); navigate(b, u, false); return true;
         case H_CHIP:
-            if (!h->arg) navigate(w, "https://www.youtube.com/", true);
+            if (!h->arg) navigate(b, "https://www.youtube.com/", true);
             else {
                 char q[64]; url_encode(yt_cats[h->arg], q, sizeof q);
                 snprintf(u, sizeof u, "https://www.youtube.com/results?search_query=%s", q);
-                navigate(w, u, true);
+                navigate(b, u, true);
             }
             return true;
         case H_SEARCH:
@@ -1851,8 +1862,6 @@ static bool gateway_ok(void) {
     known = true; when = ticks;
     return ok;
 }
-
-static void navigate(window_t *w, const char *input, bool push);
 
 /* feuilles de style de la page : balises <style> et fichiers <link rel="stylesheet"> (48 au plus, 6 Mo en
  * tout, et pas plus de 40 s de chargement : au-delà on affiche avec ce qu'on a) */
@@ -1899,7 +1908,7 @@ static void load_styles(window_t *w, browser_t *b) {
             attr(t, tl, "rel", rel, sizeof rel);
             for (char *c = rel; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
             if (!strstr(rel, "stylesheet") || strstr(rel, "alternate") || !css_tag_ok(t, tl)) continue;
-            if (!attr(t, tl, "href", href, sizeof href) || files >= 48 || total > (6 << 20) || ticks - depart > 4000 || b->pending[0]) continue;
+            if (!attr(t, tl, "href", href, sizeof href) || files >= 48 || total > (6 << 20) || ticks - depart > 4000 || b->pending[0] || b->mort) continue;
             if (!url_resolve(page, href, u, sizeof u) || !url_split(u, host, &port, path, &https)) continue;
             files++;
             snprintf(b->status, sizeof b->status, "Chargement de la mise en page (%d)...", files);
@@ -1928,16 +1937,21 @@ static void load_styles(window_t *w, browser_t *b) {
     wm_dirty();
 }
 
-static void load(window_t *w, const char *url_in) {
-    browser_t *b = w->data;
+static void load(browser_t *b, const char *url_in) {
+    window_t *w = b->w;
     char url[512]; strncpy(url, url_in, sizeof url);
     strncpy(b->url, url, sizeof b->url);
     strncpy(b->addr, url, sizeof b->addr); b->addr_len = strlen(b->addr);
     if (starts(url, "btos:")) {
-        if (!stricmp(url, HOME) || !stricmp(url, "btos:distant")) {
-            if (stricmp(url, HOME)) app_remote(0);
-            set_html(b, home_html, strlen(home_html));
-            b->accueil = true; b->acc_n = 0; b->acc_q[0] = 0; b->acc_survol = -1;
+        static const struct { const char *url, *titre; } internes[] = {
+            { HOME, "Accueil" }, { "btos:favoris", "Favoris" }, { "btos:historique", "Historique" }, { "btos:parametres", "Paramètres" } };
+        if (!stricmp(url, "btos:distant")) { app_remote(0); strncpy(b->url, HOME, sizeof b->url); strncpy(url, HOME, sizeof url); }
+        const char *titre = 0;
+        for (int i = 0; i < 4; i++) if (!stricmp(url, internes[i].url)) titre = internes[i].titre;
+        if (titre) {
+            set_html(b, "", 0);
+            strncpy(b->title, titre, sizeof b->title - 1);
+            b->interne = true;
             b->scroll = 0;
         }
         else error_page(b, "Page inconnue", "Cette page interne de BTOS n'existe pas.", 0);
@@ -2068,13 +2082,24 @@ static void load(window_t *w, const char *url_in) {
     b->loading = false;
 }
 
-static void load_images(window_t *w) {
-    browser_t *b = w->data;
+/* les onglets de toutes les fenêtres : un seul chargement réseau à la fois */
+#define MAX_PAGES 32
+static browser_t *pages[MAX_PAGES];
+static browser_t *en_charge;
+static bool demande_en_attente(void) {
+    for (int i = 0; i < MAX_PAGES; i++) if (pages[i] && !pages[i]->mort && pages[i]->pending[0]) return true;
+    return false;
+}
+
+static void load_images(browser_t *b) {
+    window_t *w = b->w;
     int gen = b->gen;
-    layout(b, wm_client(w).w);            /* la mise en page repère les balises <img> */
+    b->images_reste = false;
+    if (b->interne) return;
+    layout(b, b->largeur > 100 ? b->largeur : 700);   /* la mise en page repère les balises <img> */
     b->img_loading = true;
     int done = 0, good = 0;
-    for (int i = 0; i < b->nimgs && b->gen == gen && !b->pending[0]; i++) {
+    for (int i = 0; i < b->nimgs && b->gen == gen && !b->mort && !demande_en_attente(); i++) {
         img_t *im = &b->imgs[i];
         if (im->state != IMG_WAIT) continue;
         char host[256], path[400]; int port; bool https;
@@ -2103,14 +2128,10 @@ static void load_images(window_t *w) {
         if (good == done) snprintf(b->status, sizeof b->status, "Terminé - %d image%s chargée%s", good, good > 1 ? "s" : "", good > 1 ? "s" : "");
         else snprintf(b->status, sizeof b->status, "Terminé - %d image%s sur %d (les autres sont indisponibles ou dans un format pas encore pris en charge)", good, good > 1 ? "s" : "", done);
     }
-    if (b->pending[0]) {
-        char u[512]; strncpy(u, b->pending, sizeof u);
-        b->pending[0] = 0;
-        navigate(w, u, b->pending_push);
-    }
+    /* interrompu pour un autre onglet : on reviendra finir ses images */
+    if (b->gen == gen && !b->pending[0] && !b->mort)
+        for (int i = 0; i < b->nimgs; i++) if (b->imgs[i].state == IMG_WAIT) b->images_reste = true;
 }
-
-static void navigate(window_t *w, const char *input, bool push);
 
 /* les résultats de DuckDuckGo passent par « duckduckgo.com/l/?uddg=adresse », une page vide qui redirige en
  * JavaScript : on lit l'adresse visée et on y va directement */
@@ -2139,13 +2160,8 @@ static void sans_detour(char *url, int max) {
     if (starts(but, "https://") || starts(but, "http://")) { strncpy(url, but, max - 1); url[max - 1] = 0; }
 }
 
-static void navigate(window_t *w, const char *input, bool push) {
-    browser_t *b = w->data;
-    if (b->loading || b->img_loading) {   /* demandé pendant un chargement : on finit le fichier en cours puis on y va */
-        strncpy(b->pending, input, sizeof b->pending);
-        b->pending_push = push;
-        return;
-    }
+static void naviguer_un(browser_t *b, const char *input, bool push) {
+    window_t *w = b->w;
     char url[512];
     while (*input == ' ') input++;
     if (!*input) return;
@@ -2184,40 +2200,84 @@ static void navigate(window_t *w, const char *input, bool push) {
         strncpy(b->hist[b->nhist], url, 512);
         b->pos = b->nhist++;
     }
-    b->addr_focus = false;
     b->champ_actif = -1;
     b->gen++;
-    b->pending[0] = 0;
     int place = b->pos;                   /* la case d'historique de cette page */
-    load(w, url);
-    if (wm_alive(w)) snprintf(w->title, sizeof w->title, "%s - BTNav", b->title[0] ? b->title : b->url);
-    if (wm_alive(w)) { wm_dirty(); load_images(w); }
+    load(b, url);
     if (wm_alive(w) && push && place >= 0 && place == b->pos) strncpy(b->hist[place], b->url, 512);
     wm_dirty();
 }
 
-/* ================================================================ interface */
-#define TB_H 48
-static rect_t btn_back(void) { return (rect_t){ 8, 8, 32, 32 }; }
-static rect_t btn_fwd(void)  { return (rect_t){ 44, 8, 32, 32 }; }
-static rect_t btn_reload(void) { return (rect_t){ 80, 8, 32, 32 }; }
-static rect_t btn_home(void) { return (rect_t){ 116, 8, 32, 32 }; }
-static rect_t addr_rect(rect_t c) { return (rect_t){ 156, 8, c.w - 164, 32 }; }
-static rect_t page_rect(rect_t c) { return (rect_t){ 0, TB_H + 6, c.w, c.h - TB_H - 6 - 26 }; }
+static void liberer(browser_t *b) {
+    for (int i = 0; i < MAX_PAGES; i++) if (pages[i] == b) pages[i] = 0;
+    if (b->vid) video_close(b->vid);
+    yt_free(b);
+    css_free(b->css);
+    for (int i = 0; i < b->nlinks; i++) kfree(b->links[i]);
+    for (int i = 0; i < b->nimgs; i++) if (b->imgs[i].px) kfree(b->imgs[i].px);
+    if (b->links) kfree(b->links);
+    if (b->runs) kfree(b->runs);
+    if (b->pool) kfree(b->pool);
+    if (b->html) kfree(b->html);
+    kfree(b);
+}
+
+/* exécute les demandes en attente, puis finit les images interrompues */
+static void planifier(void) {
+    if (en_charge) return;
+    for (;;) {
+        browser_t *b = 0;
+        for (int i = 0; i < MAX_PAGES && !b; i++)
+            if (pages[i] && !pages[i]->mort && pages[i]->pending[0] && wm_alive(pages[i]->w)) b = pages[i];
+        if (b) {
+            char u[512]; strncpy(u, b->pending, sizeof u);
+            b->pending[0] = 0;
+            en_charge = b;
+            naviguer_un(b, u, b->pending_push);
+            if (wm_alive(b->w) && !b->mort && !b->pending[0]) load_images(b);
+            en_charge = 0;
+        } else {
+            for (int i = 0; i < MAX_PAGES && !b; i++)
+                if (pages[i] && !pages[i]->mort && pages[i]->images_reste && wm_alive(pages[i]->w)) b = pages[i];
+            if (!b) break;
+            en_charge = b;
+            load_images(b);
+            en_charge = 0;
+        }
+        wm_dirty();
+    }
+    for (int i = 0; i < MAX_PAGES; i++) if (pages[i] && pages[i]->mort) liberer(pages[i]);
+}
+
+/* demandée pendant un chargement : le fichier en cours finit, puis on y va */
+static void navigate(browser_t *b, const char *input, bool push) {
+    if (b->mort || !*input) return;
+    if (starts(input, "btos:") && b != en_charge) {   /* page interne : pas de réseau, on n'attend personne */
+        b->pending[0] = 0;
+        naviguer_un(b, input, push);
+        return;
+    }
+    strncpy(b->pending, input, sizeof b->pending - 1);
+    b->pending_push = push;
+    planifier();
+}
+
+/* ================================================================ interface « page » (utilisée par btnav.c) */
 static bool in_r(rect_t r, int x, int y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
 
-static void chevron(surface_t *s, int cx, int cy, int dir, uint32_t c) {
-    for (int t = 0; t < 2; t++) {
-        draw_line(s, cx + dir * 3 + t, cy - 5, cx - dir * 3 + t, cy, c);
-        draw_line(s, cx - dir * 3 + t, cy, cx + dir * 3 + t, cy + 5, c);
-    }
+static bool nuit;                       /* la page en cours de dessin est en mode sombre */
+/* mode sombre : on retourne la luminosité en gardant la teinte (le blanc devient bleu nuit, le texte devient clair) */
+static uint32_t teinte(uint32_t c) {
+    if (!nuit) return c;
+    int r = (c >> 16) & 255, g = (c >> 8) & 255, bl = c & 255;
+    int mx = r > g ? r : g, mn = r < g ? r : g;
+    if (bl > mx) mx = bl;
+    if (bl < mn) mn = bl;
+    int k = 255 - mx - mn;
+    r = 22 + (r + k) * 218 / 255; g = 24 + (g + k) * 218 / 255; bl = 38 + (bl + k) * 210 / 255;
+    return (c & 0xFF000000u) | (r << 16) | (g << 8) | bl;
 }
 
-static void tool_btn(surface_t *s, rect_t c, rect_t r, bool enabled) {
-    fill_circle(s, c.x + r.x + r.w / 2, c.y + r.y + r.h / 2, 15, enabled ? RGBA(255, 255, 255, 170) : RGBA(255, 255, 255, 70));
-}
-
-/* dessine une image mise à l'échelle (plus proche voisin), coins arrondis */
 static void draw_img(surface_t *s, img_t *im, int x, int y, int w, int h, bool hover) {
     if (im->state != IMG_OK) {
         fill_round(s, x, y, w, h, 8, RGBA(20, 24, 40, im->state == IMG_WAIT ? 25 : 15));
@@ -2246,287 +2306,6 @@ static void draw_img(surface_t *s, img_t *im, int x, int y, int w, int h, bool h
     }
 }
 
-/* ================================================================ page d'accueil BTNav
- * Dessinée directement (logo, date, recherche, raccourcis, dernières pages), pas en HTML. */
-static const struct { const char *nom, *url, *lettre; uint32_t fond, encre; } raccourcis[8] = {
-    { "Wikipédia",  "https://fr.wikipedia.org",             "W", RGB(232, 232, 238), RGB(34, 34, 34) },
-    { "YouTube",    "https://www.youtube.com/",             "Y", RGB(253, 228, 225), RGB(176, 38, 26) },
-    { "GitHub",     "https://github.com",                   "G", RGB(36, 41, 47),    RGB(255, 255, 255) },
-    { "DuckDuckGo", "https://lite.duckduckgo.com/lite/",    "D", RGB(252, 232, 216), RGB(168, 73, 15) },
-    { "Actualités", "https://www.lemonde.fr",               "A", RGB(225, 240, 228), RGB(31, 107, 52) },
-    { "Debian",     "https://www.debian.org",               "D", RGB(227, 236, 251), RGB(29, 78, 158) },
-    { "FrogFind",   "http://frogfind.com",                  "F", RGB(239, 230, 248), RGB(94, 45, 143) },
-    { "CERN 1991",  "http://info.cern.ch/hypertext/WWW/TheProject.html", "C", RGB(247, 240, 214), RGB(122, 90, 0) },
-};
-#define NRECENTS 3
-static struct { char url[512], titre[96]; } recents[NRECENTS];      /* gardées en mémoire jusqu'à l'extinction */
-static int nrecents;
-
-static void noter_recent(const char *url, const char *titre) {
-    int i = 0;
-    while (i < nrecents && strcmp(recents[i].url, url)) i++;
-    if (i == nrecents) { if (nrecents < NRECENTS) nrecents++; else i = NRECENTS - 1; }
-    for (; i > 0; i--) recents[i] = recents[i - 1];
-    strncpy(recents[0].url, url, sizeof recents[0].url - 1);
-    strncpy(recents[0].titre, titre, sizeof recents[0].titre - 1);
-}
-
-/* zones de la page d'accueil, comptées depuis le haut de la page (avant défilement) */
-enum { Z_RIEN = -1, Z_CASE = 0, Z_CHERCHER = 1, Z_TUILE = 10, Z_RECENT = 20 };
-static int acc_largeur(int w, int max) { return w - 40 < max ? w - 40 : max; }
-static rect_t acc_case(int w)     { int l = acc_largeur(w, 500); return (rect_t){ (w - l) / 2, 94, l, 42 }; }
-static rect_t acc_chercher(int w) { rect_t c = acc_case(w); return (rect_t){ c.x + c.w - 106, c.y + 5, 100, 32 }; }
-static rect_t acc_tuile(int w, int i) {
-    int l = acc_largeur(w, 540), t = (l - 36) / 4;
-    return (rect_t){ (w - l) / 2 + (i % 4) * (t + 12), 148 + (i / 4) * 80, t, 72 };
-}
-static rect_t acc_recent(int w, int i) { int l = acc_largeur(w, 540); return (rect_t){ (w - l) / 2, 330 + i * 30, l, 30 }; }
-
-static int acc_zone(int w, int x, int y) {
-    if (in_r(acc_chercher(w), x, y)) return Z_CHERCHER;
-    if (in_r(acc_case(w), x, y)) return Z_CASE;
-    for (int i = 0; i < 8; i++) if (in_r(acc_tuile(w, i), x, y)) return Z_TUILE + i;
-    for (int i = 0; i < nrecents; i++) if (in_r(acc_recent(w, i), x, y)) return Z_RECENT + i;
-    return Z_RIEN;
-}
-static const char *acc_url(int z) {
-    if (z >= Z_TUILE && z < Z_TUILE + 8) return raccourcis[z - Z_TUILE].url;
-    if (z >= Z_RECENT && z < Z_RECENT + nrecents) return recents[z - Z_RECENT].url;
-    return 0;
-}
-
-/* texte coupé (avec « ... ») pour tenir dans la largeur voulue */
-static void texte_borne(surface_t *s, const font_t *f, int x, int y, int max, const char *t, uint32_t c) {
-    char m[200];
-    strncpy(m, t, sizeof m - 4); m[sizeof m - 4] = 0;
-    if (text_width(f, m) > max) {
-        int n = strlen(m);
-        do {
-            do n--; while (n > 0 && ((uint8_t)m[n] & 0xC0) == 0x80);
-            strcpy(m + n, "...");
-        } while (n > 0 && text_width(f, m) > max);
-    }
-    draw_text(s, f, x, y, m, c);
-}
-
-static void acc_dessiner(browser_t *b, surface_t *s, rect_t pr) {
-    int w = pr.w, x0 = pr.x, y0 = pr.y - b->scroll;
-
-    /* le logo seul, posé directement sur la page */
-    int gx = x0 + (w - BTNAV_LOGO_W) / 2;
-    for (int j = 0; j < BTNAV_LOGO_H; j++)
-        for (int i = 0; i < BTNAV_LOGO_W; i++) {
-            uint32_t px = btnav_logo[j * BTNAV_LOGO_W + i];
-            if (px >> 24) fill_rect(s, gx + i, y0 + 4 + j, 1, 1, px);
-        }
-    char quand[64];
-    wm_date_longue(quand, sizeof quand);
-    draw_text_center(s, font_ui, (rect_t){ x0, y0 + 68, w, 20 }, quand, RGBA(20, 24, 40, 150));
-
-    /* barre de recherche */
-    rect_t c = acc_case(w); c.x += x0; c.y += y0;
-    bool actif = !b->addr_focus;
-    fill_round(s, c.x, c.y, c.w, c.h, 21, RGB(255, 255, 255));
-    stroke_round(s, c.x, c.y, c.w, c.h, 21, actif && b->acc_n ? ACC : RGBA(20, 24, 40, 60));
-    uint32_t gris = RGBA(20, 24, 40, 140);
-    stroke_round(s, c.x + 18, c.y + 13, 12, 12, 6, gris);                  /* loupe */
-    for (int k = 0; k < 6; k++) fill_rect(s, c.x + 28 + k, c.y + 23 + k, 2, 2, gris);
-    int ty = c.y + (c.h - font_ui->height) / 2, tx = c.x + 44, place = c.w - 44 - 118;
-    if (b->acc_n) {
-        const char *aff = b->acc_q;
-        while (*aff && text_width(font_ui, aff) > place) { aff++; while (((uint8_t)*aff & 0xC0) == 0x80) aff++; }
-        draw_text(s, font_ui, tx, ty, aff, INK);
-        if (actif) fill_rect(s, tx + text_width(font_ui, aff) + 1, c.y + 12, 2, 18, ACC);
-    } else {
-        draw_text(s, font_ui, tx, ty, "Rechercher sur le web", RGBA(20, 24, 40, 110));
-    }
-    rect_t k = acc_chercher(w); k.x += x0; k.y += y0;
-    fill_round(s, k.x, k.y, k.w, k.h, 16, b->acc_survol == Z_CHERCHER ? RGB(62, 80, 172) : RGB(43, 58, 140));
-    draw_text_center(s, font_ui, k, "Chercher", RGB(255, 255, 255));
-
-    /* raccourcis */
-    for (int i = 0; i < 8; i++) {
-        rect_t t = acc_tuile(w, i); t.x += x0; t.y += y0;
-        bool sur = b->acc_survol == Z_TUILE + i;
-        fill_round(s, t.x, t.y, t.w, t.h, 12, RGB(255, 255, 255));
-        if (sur) stroke_round(s, t.x, t.y, t.w, t.h, 12, ACC);
-        fill_circle(s, t.x + t.w / 2, t.y + 26, 19, raccourcis[i].fond);
-        draw_text_center(s, font_h2, (rect_t){ t.x, t.y + 7, t.w + 1, 38 }, raccourcis[i].lettre, raccourcis[i].encre);
-        draw_text_center(s, font_ui, (rect_t){ t.x, t.y + 48, t.w, 20 }, raccourcis[i].nom, INK);
-    }
-
-    /* dernières pages ouvertes */
-    if (nrecents) {
-        rect_t p = acc_recent(w, 0); p.x += x0; p.y += y0;
-        draw_text(s, font_ui, p.x, p.y - 22, "Récemment visités", RGBA(20, 24, 40, 150));
-        fill_round(s, p.x, p.y, p.w, nrecents * 30, 12, RGB(255, 255, 255));
-        for (int i = 0; i < nrecents; i++) {
-            rect_t r = acc_recent(w, i); r.x += x0; r.y += y0;
-            if (i) fill_rect(s, r.x + 14, r.y, r.w - 28, 1, RGBA(20, 24, 40, 28));
-            char hote[256] = ""; int port; char chemin[400]; bool https;
-            url_split(recents[i].url, hote, &port, chemin, &https);
-            int lh = text_width(font_ui, hote); if (lh > r.w / 3) lh = r.w / 3;
-            int ry = r.y + (r.h - font_ui->height) / 2;
-            texte_borne(s, font_ui, r.x + 14, ry, r.w - lh - 48, recents[i].titre, b->acc_survol == Z_RECENT + i ? ACC : INK);
-            texte_borne(s, font_ui, r.x + r.w - 14 - lh, ry, lh, hote, RGBA(20, 24, 40, 120));
-        }
-    }
-    b->doc_h = nrecents ? 330 + nrecents * 30 + 8 : 308;
-}
-
-/* touche tapée sur la page d'accueil ; vrai si traitée */
-static bool acc_touche(window_t *w, browser_t *b, int k) {
-    if (k == '\n') {
-        if (b->acc_n) { char q[256]; strncpy(q, b->acc_q, sizeof q); navigate(w, q, true); }
-        return true;
-    }
-    if (k == 27) { b->acc_n = 0; b->acc_q[0] = 0; return true; }
-    if (k == '\b') {
-        if (!b->acc_n) return false;
-        while (b->acc_n > 0 && ((uint8_t)b->acc_q[b->acc_n - 1] & 0xC0) == 0x80) b->acc_n--;
-        if (b->acc_n) b->acc_n--;
-        b->acc_q[b->acc_n] = 0;
-        return true;
-    }
-    if (k >= 32 && k < 256) {
-        if (b->acc_n < (int)sizeof b->acc_q - 3) {
-            if (k < 0x80) b->acc_q[b->acc_n++] = k;
-            else { b->acc_q[b->acc_n++] = 0xC0 | (k >> 6); b->acc_q[b->acc_n++] = 0x80 | (k & 0x3F); }
-            b->acc_q[b->acc_n] = 0;
-        }
-        return true;
-    }
-    return false;
-}
-
-static void browser_paint(window_t *w, surface_t *s, rect_t c) {
-    browser_t *b = w->data;
-    /* barre d'outils en verre */
-    fill_round(s, c.x, c.y, c.w, TB_H, 12, RGBA(255, 255, 255, 110));
-    uint32_t ic = INK, dim = RGBA(20, 24, 40, 80);
-    rect_t r;
-    r = btn_back(); tool_btn(s, c, r, b->pos > 0); chevron(s, c.x + r.x + 16, c.y + r.y + 16, 1, b->pos > 0 ? ic : dim);
-    r = btn_fwd(); tool_btn(s, c, r, b->pos < b->nhist - 1); chevron(s, c.x + r.x + 15, c.y + r.y + 16, -1, b->pos < b->nhist - 1 ? ic : dim);
-    r = btn_reload(); tool_btn(s, c, r, true);
-    {   int cx = c.x + r.x + 16, cy = c.y + r.y + 16;
-        for (int dy = -8; dy <= 8; dy++)                      /* cercle ouvert en haut à droite */
-            for (int dx = -8; dx <= 8; dx++) {
-                int d = dx * dx + dy * dy;
-                if (d >= 30 && d <= 55 && !(dx > 1 && dy < 0)) fill_rect(s, cx + dx, cy + dy, 1, 1, ic);
-            }
-        for (int k = 0; k < 5; k++) fill_rect(s, cx + 1 + k, cy - 10 + k, 1, 9 - 2 * k, ic); }  /* pointe de la flèche */
-    r = btn_home(); tool_btn(s, c, r, true);
-    {   int cx = c.x + r.x + 16, cy = c.y + r.y + 17;
-        for (int k = 0; k < 6; k++) fill_rect(s, cx - k, cy - 7 + k, 2 * k + 1, 1, ic);
-        fill_rect(s, cx - 5, cy - 1, 11, 7, ic); fill_rect(s, cx - 1, cy + 2, 3, 4, RGBA(255, 255, 255, 230)); }
-    /* barre d'adresse */
-    rect_t a = addr_rect(c); a.x += c.x; a.y += c.y;
-    fill_round(s, a.x, a.y, a.w, a.h, 16, b->addr_focus ? RGBA(255, 255, 255, 245) : RGBA(255, 255, 255, 190));
-    if (b->addr_focus) stroke_round(s, a.x, a.y, a.w, a.h, 16, ACC);
-    if (starts(b->url, "https://") && b->secure && !b->addr_focus) {
-        /* cadenas vert : chiffré et certificat vérifié */
-        uint32_t lc = RGB(40, 160, 90);
-        stroke_round(s, a.x + 13, a.y + 7, 10, 11, 5, lc); stroke_round(s, a.x + 14, a.y + 8, 8, 10, 4, lc);
-        fill_round(s, a.x + 11, a.y + 13, 14, 11, 3, lc);
-    } else fill_circle(s, a.x + 18, a.y + 16, 5, starts(b->addr, "btos:") ? ACC : RGBA(20, 24, 40, 90));
-    surface_t clip = *s; set_clip(&clip, (rect_t){ a.x + 30, a.y, a.w - 44, a.h });
-    if (b->addr_focus && b->addr_fresh) {
-        int tw = text_width(font_ui, b->addr);
-        fill_rect(&clip, a.x + 32, a.y + 7, tw + 2, 18, RGBA(80, 120, 255, 70));
-    }
-    draw_text(&clip, font_ui, a.x + 33, a.y + (a.h - font_ui->height) / 2, b->addr, INK);
-    if (b->addr_focus) fill_rect(&clip, a.x + 33 + text_width(font_ui, b->addr) + 1, a.y + 8, 2, 16, ACC);
-    if (b->loading) {
-        int k = (ticks / 4) % 3;
-        for (int i = 0; i < 3; i++) fill_circle(s, a.x + a.w - 40 + i * 12, a.y + 16, 3, i == k ? ACC : RGBA(80, 120, 255, 90));
-    }
-
-    /* page */
-    rect_t pr = page_rect(c); pr.x += c.x; pr.y += c.y;
-    if (b->laid_w != pr.w) layout(b, pr.w);
-    fill_round(s, pr.x, pr.y, pr.w, pr.h, 12, b->page_bg && !b->yt ? b->page_bg : RGBA(255, 255, 255, 228));
-    if (b->yt) yt_render(b, 0, pr);
-    if (b->accueil) { surface_t mesure = *s; set_clip(&mesure, (rect_t){ 0, 0, 0, 0 }); acc_dessiner(b, &mesure, pr); }
-    int max_scroll = b->doc_h - pr.h; if (max_scroll < 0) max_scroll = 0;
-    if (b->scroll > max_scroll) b->scroll = max_scroll;
-    if (b->scroll < 0) b->scroll = 0;
-    surface_t pc = *s; set_clip(&pc, (rect_t){ pr.x, pr.y + 2, pr.w, pr.h - 4 });
-    if (b->yt) yt_render(b, s, pr);
-    if (b->accueil) acc_dessiner(b, &pc, pr);
-    for (int i = 0; i < (b->yt ? 0 : b->nruns); i++) {
-        run_t *rn = &b->runs[i];
-        int y = pr.y + rn->y - b->scroll;
-        if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO || rn->font == F_BOX || rn->font == F_FIELD) ? rn->h : 40) < pr.y) continue;
-        if (rn->font == F_BOX) {                                     /* fond d'un bloc (background) */
-            if (rn->h > 0) {
-                if (rn->radius) fill_round(&pc, pr.x + rn->x, y, rn->w, rn->h, rn->radius, rn->color);
-                else fill_rect(&pc, pr.x + rn->x, y, rn->w, rn->h, rn->color);
-            }
-            continue;
-        }
-        if (rn->font == F_VIDEO) { video_draw(b->vid, &pc, pr.x + rn->x, y, rn->w, rn->h); continue; }
-        if (rn->font == F_FIELD) {                                   /* case de saisie */
-            champ_t *ch = &b->champs[rn->off];
-            bool actif = b->champ_actif == rn->off && !b->addr_focus;
-            int x = pr.x + rn->x;
-            fill_round(&pc, x, y, rn->w, rn->h, 8, RGB(255, 255, 255));
-            stroke_round(&pc, x, y, rn->w, rn->h, 8, actif ? ACC : RGBA(20, 24, 40, 90));
-            char montre[256];
-            strncpy(montre, ch->val, sizeof montre);
-            if (ch->secret) { int n = 0; for (const char *q = ch->val; *q; q++) if ((*q & 0xC0) != 0x80) montre[n++] = '*'; montre[n] = 0; }
-            const char *aff = montre;
-            while (*aff && text_width(font_ui, aff) > rn->w - 20) { aff++; while ((*aff & 0xC0) == 0x80) aff++; }  /* on voit la fin */
-            surface_t ci = pc;                                       /* rien ne dépasse de la case */
-            int y0 = y + (rn->h - font_ui->height) / 2;
-            if (ch->val[0]) draw_text(&ci, font_ui, x + 8, y0, aff, INK);
-            else if (ch->aide[0] && !actif) draw_text(&ci, font_ui, x + 8, y0, ch->aide, RGBA(20, 24, 40, 110));
-            if (actif) fill_rect(&ci, x + 9 + text_width(font_ui, ch->val[0] ? aff : ""), y + 6, 2, rn->h - 12, ACC);
-            continue;
-        }
-        if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, 1, RGBA(20, 24, 40, 50)); continue; }
-        if (rn->font == F_BULLET) { fill_circle(&pc, pr.x + rn->x + 3, y, 3, ACC); continue; }
-        if (rn->font == F_IMG) { draw_img(&pc, &b->imgs[rn->off], pr.x + rn->x, y, rn->w, rn->h, rn->link >= 0 && rn->link == b->hover_link); continue; }
-        const font_t *f = fnt(rn->font);
-        bool hov = rn->link >= 0 && rn->link == b->hover_link;
-        uint32_t col = hov && !rn->bg ? RGB(30, 50, 180) : rn->color;
-        if ((rn->bg >> 24) >= 16) {                                  /* fond d'un élément en ligne (bouton, étiquette) */
-            int tw = text_width(f, b->pool + rn->off);
-            int rad = rn->radius < f->height / 2 ? rn->radius : f->height / 2;
-            uint32_t bgc = hov ? blend(rn->bg, RGB(255, 255, 255), 40) | (rn->bg & 0xFF000000u) : rn->bg;
-            if (rad) fill_round(&pc, pr.x + rn->x - 5, y - 3, tw + 10, f->height + 6, rad, bgc);
-            else fill_rect(&pc, pr.x + rn->x - 5, y - 3, tw + 10, f->height + 6, bgc);
-        }
-        draw_text(&pc, f, pr.x + rn->x, y, b->pool + rn->off, col);
-        if (rn->link >= 0 && (!(rn->flags & RF_NOUL) || hov)) {
-            int ux = pr.x + rn->x;
-            run_t *pv = i ? &b->runs[i - 1] : 0;
-            if (pv && pv->link == rn->link && pv->y == rn->y && pv->font < F_BULLET) ux = pr.x + pv->x + text_width(fnt(pv->font), b->pool + pv->off);
-            fill_rect(&pc, ux, y + f->ascent + 2, pr.x + rn->x + text_width(f, b->pool + rn->off) - ux, 1, hov ? col : (col & 0xFFFFFFu) | 0x6E000000u);
-        }
-    }
-    /* barre de défilement */
-    if (max_scroll > 0) {
-        int th = pr.h * pr.h / b->doc_h; if (th < 30) th = 30;
-        int ty = pr.y + 4 + (pr.h - 8 - th) * b->scroll / max_scroll;
-        fill_round(s, pr.x + pr.w - 10, ty, 6, th, 3, RGBA(20, 24, 40, 70));
-    }
-    /* barre d'état */
-    const char *st = b->status;
-    char tmp[200];
-    if (b->hover_link >= 0 && b->hover_link < b->nlinks) { char u[512]; if (url_resolve(b->url, b->links[b->hover_link], u, sizeof u)) { snprintf(tmp, sizeof tmp, "%s", starts(u, "btos:envoyer:") ? "Envoyer le formulaire" : u); st = tmp; } }
-    if (b->accueil && acc_url(b->acc_survol)) st = acc_url(b->acc_survol);
-    draw_text(s, font_ui, c.x + 10, c.y + c.h - 21, st, RGBA(20, 24, 40, 170));
-
-    /* titre de la fenêtre */
-    char t[64];
-    snprintf(t, sizeof t, "%s - BTNav", b->title[0] ? b->title : (b->url[0] ? b->url : "Nouvel onglet"));
-    if (strcmp(t, w->title)) strncpy(w->title, t, sizeof w->title);
-    if (!b->loading && !b->erreur && b->title[0] && (starts(b->url, "http://") || starts(b->url, "https://"))) {
-        if (!nrecents || strcmp(recents[0].url, b->url) || strncmp(recents[0].titre, b->title, sizeof recents[0].titre - 1))
-            noter_recent(b->url, b->title);
-    }
-}
-
 static int link_at(browser_t *b, rect_t pr, int x, int y) {
     for (int i = 0; i < b->nruns; i++) {
         run_t *rn = &b->runs[i];
@@ -2543,22 +2322,98 @@ static int link_at(browser_t *b, rect_t pr, int x, int y) {
     return -1;
 }
 
-static void go_history(window_t *w, int delta) {
-    browser_t *b = w->data;
+/* en mode lecture la page tient dans une colonne centrée */
+static rect_t colonne(const browser_t *b, rect_t pr) {
+    if (b->lecture && !b->interne && pr.w > 660) { pr.x += (pr.w - 660) / 2; pr.w = 660; }
+    return pr;
+}
+
+void page_peindre(browser_t *b, surface_t *s, rect_t plein, bool sombre) {
+    rect_t pr = colonne(b, plein);
+    b->largeur = pr.w;
+    if (b->laid_w != pr.w) layout(b, pr.w);
+    nuit = sombre && !b->yt;
+    uint32_t fond = b->yt ? RGB(255, 255, 255) : b->lecture ? RGB(247, 240, 225) : b->page_bg ? b->page_bg : RGB(252, 252, 255);
+    fill_round(s, plein.x, plein.y, plein.w, plein.h, 12, teinte(fond));
+    if (b->yt) yt_render(b, 0, pr);
+    int max_scroll = b->doc_h - pr.h; if (max_scroll < 0) max_scroll = 0;
+    if (b->scroll > max_scroll) b->scroll = max_scroll;
+    if (b->scroll < 0) b->scroll = 0;
+    surface_t pc = *s; set_clip(&pc, (rect_t){ pr.x, pr.y + 2, pr.w, pr.h - 4 });
+    if (b->yt) yt_render(b, s, pr);
+    for (int i = 0; i < (b->yt ? 0 : b->nruns); i++) {
+        run_t *rn = &b->runs[i];
+        int y = pr.y + rn->y - b->scroll;
+        if (y > pr.y + pr.h || y + ((rn->font == F_IMG || rn->font == F_VIDEO || rn->font == F_BOX || rn->font == F_FIELD) ? rn->h : 40) < pr.y) continue;
+        if (rn->font == F_BOX) {                                     /* fond d'un bloc (background) */
+            if (rn->h > 0 && !b->lecture) {
+                if (rn->radius) fill_round(&pc, pr.x + rn->x, y, rn->w, rn->h, rn->radius, teinte(rn->color));
+                else fill_rect(&pc, pr.x + rn->x, y, rn->w, rn->h, teinte(rn->color));
+            }
+            continue;
+        }
+        if (rn->font == F_VIDEO) { video_draw(b->vid, &pc, pr.x + rn->x, y, rn->w, rn->h); continue; }
+        if (rn->font == F_FIELD) {                                   /* case de saisie */
+            champ_t *ch = &b->champs[rn->off];
+            bool actif = b->champ_actif == rn->off;
+            int x = pr.x + rn->x;
+            fill_round(&pc, x, y, rn->w, rn->h, 8, teinte(RGB(255, 255, 255)));
+            stroke_round(&pc, x, y, rn->w, rn->h, 8, actif ? ACC : teinte(RGBA(20, 24, 40, 90)));
+            char montre[256];
+            strncpy(montre, ch->val, sizeof montre);
+            if (ch->secret) { int n = 0; for (const char *q = ch->val; *q; q++) if ((*q & 0xC0) != 0x80) montre[n++] = '*'; montre[n] = 0; }
+            const char *aff = montre;
+            while (*aff && text_width(font_ui, aff) > rn->w - 20) { aff++; while ((*aff & 0xC0) == 0x80) aff++; }  /* on voit la fin */
+            surface_t ci = pc;                                       /* rien ne dépasse de la case */
+            int y0 = y + (rn->h - font_ui->height) / 2;
+            if (ch->val[0]) draw_text(&ci, font_ui, x + 8, y0, aff, teinte(INK));
+            else if (ch->aide[0] && !actif) draw_text(&ci, font_ui, x + 8, y0, ch->aide, teinte(RGBA(20, 24, 40, 110)));
+            if (actif) fill_rect(&ci, x + 9 + text_width(font_ui, ch->val[0] ? aff : ""), y + 6, 2, rn->h - 12, ACC);
+            continue;
+        }
+        if (rn->font == F_HR) { fill_rect(&pc, pr.x + rn->x, y, rn->len, 1, teinte(RGBA(20, 24, 40, 50))); continue; }
+        if (rn->font == F_BULLET) { fill_circle(&pc, pr.x + rn->x + 3, y, 3, ACC); continue; }
+        if (rn->font == F_IMG) { draw_img(&pc, &b->imgs[rn->off], pr.x + rn->x, y, rn->w, rn->h, rn->link >= 0 && rn->link == b->hover_link); continue; }
+        const font_t *f = fnt(rn->font);
+        bool hov = rn->link >= 0 && rn->link == b->hover_link;
+        uint32_t col = teinte(hov && !rn->bg ? RGB(30, 50, 180) : rn->color);
+        if ((rn->bg >> 24) >= 16) {                                  /* fond d'un élément en ligne (bouton, étiquette) */
+            int tw = text_width(f, b->pool + rn->off);
+            int rad = rn->radius < f->height / 2 ? rn->radius : f->height / 2;
+            uint32_t bgc = hov ? blend(rn->bg, RGB(255, 255, 255), 40) | (rn->bg & 0xFF000000u) : rn->bg;
+            bgc = teinte(bgc);
+            if (rad) fill_round(&pc, pr.x + rn->x - 5, y - 3, tw + 10, f->height + 6, rad, bgc);
+            else fill_rect(&pc, pr.x + rn->x - 5, y - 3, tw + 10, f->height + 6, bgc);
+        }
+        draw_text(&pc, f, pr.x + rn->x, y, b->pool + rn->off, col);
+        if (rn->link >= 0 && (!(rn->flags & RF_NOUL) || hov)) {
+            int ux = pr.x + rn->x;
+            run_t *pv = i ? &b->runs[i - 1] : 0;
+            if (pv && pv->link == rn->link && pv->y == rn->y && pv->font < F_BULLET) ux = pr.x + pv->x + text_width(fnt(pv->font), b->pool + pv->off);
+            fill_rect(&pc, ux, y + f->ascent + 2, pr.x + rn->x + text_width(f, b->pool + rn->off) - ux, 1, hov ? col : (col & 0xFFFFFFu) | 0x6E000000u);
+        }
+    }
+    if (max_scroll > 0) {
+        int th = pr.h * pr.h / b->doc_h; if (th < 30) th = 30;
+        int ty = plein.y + 4 + (plein.h - 8 - th) * b->scroll / max_scroll;
+        fill_round(s, plein.x + plein.w - 10, ty, 6, th, 3, teinte(RGBA(20, 24, 40, 70)));
+    }
+    nuit = false;
+}
+
+static void go_history(browser_t *b, int delta) {
     int np = b->pos + delta;
     if (np < 0 || np >= b->nhist) return;
     b->pos = np;
     char u[512]; strncpy(u, b->hist[np], sizeof u);
-    navigate(w, u, false);
+    navigate(b, u, false);
 }
 
-/* envoie un formulaire (méthode GET : les valeurs vont dans l'adresse) */
-static void envoyer(window_t *w, int form) {
-    browser_t *b = w->data;
+static void envoyer(browser_t *b, int form) {
     if (form < 0 || form >= MAX_FORMS) {                 /* case sans formulaire : on cherche ce qui est tapé */
         if (b->champ_actif >= 0 && b->champs[b->champ_actif].val[0]) {
             char q[256]; strncpy(q, b->champs[b->champ_actif].val, sizeof q);
-            navigate(w, q, true);
+            navigate(b, q, true);
         }
         return;
     }
@@ -2584,28 +2439,13 @@ static void envoyer(window_t *w, int form) {
         n += snprintf(url + n, sizeof url - n, "%c%s=%s", sep, nom, val);
         sep = '&';
     }
-    navigate(w, url, true);
+    navigate(b, url, true);
 }
 
-static void browser_mouse(window_t *w, int ev, int x, int y) {
-    browser_t *b = w->data;
-    if (ev != EV_DOWN && ev != EV_DBLCLICK) return;
-    rect_t c = wm_client(w); c.x = c.y = 0;
-    if (in_r(btn_back(), x, y)) { go_history(w, -1); return; }
-    if (in_r(btn_fwd(), x, y)) { go_history(w, 1); return; }
-    if (in_r(btn_reload(), x, y)) { char u[512]; strncpy(u, b->url, sizeof u); navigate(w, u, false); return; }
-    if (in_r(btn_home(), x, y)) { navigate(w, HOME, true); return; }
-    if (in_r(addr_rect(c), x, y)) { b->addr_focus = true; b->addr_fresh = true; b->champ_actif = -1; return; }
-    b->addr_focus = false;
-    rect_t pr = page_rect(c);
+void page_clic(browser_t *b, rect_t plein, int x, int y) {
+    window_t *w = b->w;
+    rect_t pr = colonne(b, plein);
     if (b->yt && yt_click(w, b, pr, x, y)) return;
-    if (b->accueil) {
-        if (!in_r(pr, x, y)) return;
-        int z = acc_zone(pr.w, x - pr.x, y - pr.y + b->scroll);
-        if (z == Z_CHERCHER) acc_touche(w, b, '\n');
-        else if (acc_url(z)) { char u[512]; strncpy(u, acc_url(z), sizeof u); navigate(w, u, true); }
-        return;
-    }
     b->champ_actif = -1;
     for (int i = 0; i < b->nruns; i++) {               /* clic dans une case de saisie */
         run_t *rn = &b->runs[i];
@@ -2624,98 +2464,89 @@ static void browser_mouse(window_t *w, int ev, int x, int y) {
         if (starts(b->links[l], "btos:envoyer:")) {
             int n = 0;
             for (const char *p = b->links[l] + 13; *p >= '0' && *p <= '9'; p++) n = n * 10 + *p - '0';
-            envoyer(w, n);
+            envoyer(b, n);
             return;
         }
         char u[512];
-        if (url_resolve(b->url, b->links[l], u, sizeof u)) navigate(w, u, true);
+        if (url_resolve(b->url, b->links[l], u, sizeof u)) navigate(b, u, true);
     }
 }
 
-static bool browser_hover(window_t *w, int x, int y) {
-    browser_t *b = w->data;
-    rect_t c = wm_client(w); c.x = c.y = 0;
-    if (b->accueil) {
-        rect_t pr = page_rect(c);
-        int z = in_r(pr, x, y) ? acc_zone(pr.w, x - pr.x, y - pr.y + b->scroll) : Z_RIEN;
-        if (z == b->acc_survol) return false;
-        b->acc_survol = z;
-        return true;
-    }
-    int l = link_at(b, page_rect(c), x, y);
+bool page_survol(browser_t *b, rect_t pr, int x, int y) {
+    int l = in_r(pr, x, y) ? link_at(b, colonne(b, pr), x, y) : -1;
     if (l == b->hover_link) return false;
     b->hover_link = l;
     return true;
 }
 
-static void browser_scroll(window_t *w, int dz) {
-    browser_t *b = w->data;
-    b->scroll += dz * 80;
-}
-
-static void browser_key(window_t *w, int k) {
-    browser_t *b = w->data;
-    if (b->addr_focus) {
-        if (k == '\n') { char u[512]; strncpy(u, b->addr, sizeof u); navigate(w, u, true); return; }
-        if (k == 27) { b->addr_focus = false; strncpy(b->addr, b->url, sizeof b->addr); b->addr_len = strlen(b->addr); return; }
-        if (b->addr_fresh && (k == '\b' || (k >= 32 && k < 256))) { b->addr_len = 0; b->addr[0] = 0; }
-        b->addr_fresh = false;
-        if (k == '\b') { while (b->addr_len > 0 && ((uint8_t)b->addr[b->addr_len - 1] & 0xC0) == 0x80) b->addr_len--; if (b->addr_len) b->addr_len--; b->addr[b->addr_len] = 0; return; }
-        if (k >= 32 && k < 256 && b->addr_len < 500) {
-            if (k < 0x80) b->addr[b->addr_len++] = k;
-            else { b->addr[b->addr_len++] = 0xC0 | (k >> 6); b->addr[b->addr_len++] = 0x80 | (k & 0x3F); }
-            b->addr[b->addr_len] = 0;
-        }
-        return;
-    }
+bool page_touche(browser_t *b, int k) {
+    window_t *w = b->w;
     if (b->champ_actif >= 0 && b->champ_actif < b->nchamps) {     /* on tape dans une case de la page */
         champ_t *c = &b->champs[b->champ_actif];
         int n = strlen(c->val);
-        if (k == '\n') { envoyer(w, c->form); return; }
-        if (k == 27) { b->champ_actif = -1; return; }
-        if (k == '\b') { while (n > 0 && ((uint8_t)c->val[n - 1] & 0xC0) == 0x80) n--; if (n) n--; c->val[n] = 0; return; }
+        if (k == '\n') { envoyer(b, c->form); return true; }
+        if (k == 27) { b->champ_actif = -1; return true; }
+        if (k == '\b') { while (n > 0 && ((uint8_t)c->val[n - 1] & 0xC0) == 0x80) n--; if (n) n--; c->val[n] = 0; return true; }
         if (k >= 32 && k < 256) {
             if (n < (int)sizeof c->val - 3) {
                 if (k < 0x80) c->val[n++] = k;
                 else { c->val[n++] = 0xC0 | (k >> 6); c->val[n++] = 0x80 | (k & 0x3F); }
                 c->val[n] = 0;
             }
-            return;
+            return true;
         }
     }
-    if (b->accueil && acc_touche(w, b, k)) return;
-    if (b->yt && yt_key(w, b, k)) return;             /* recherche YouTube tapée directement */
+    if (b->yt && yt_key(w, b, k)) return true;         /* recherche YouTube tapée directement */
     if (k == KEY_DOWN) b->scroll += 40;
     else if (k == KEY_UP) b->scroll -= 40;
     else if (k == ' ') b->scroll += 300;
     else if (k == KEY_HOME) b->scroll = 0;
     else if (k == KEY_END) b->scroll = 1 << 30;
-    else if (k == '\b') go_history(w, -1);
-    else if (k > 32 && k < 256) {                       /* taper ailleurs commence une nouvelle adresse */
-        b->addr_focus = true; b->addr_fresh = true;
-        browser_key(w, k);
-    }
+    else if (k == '\b') go_history(b, -1);
+    else return false;
+    return true;
 }
 
-static void browser_close(window_t *w) {
-    browser_t *b = w->data;
-    if (b && b->vid) { video_close(b->vid); b->vid = 0; }
-    if (b) { yt_free(b); css_free(b->css); b->css = 0; }
-}
-
-window_t *app_youtube(void) {
-    window_t *w = app_browser("https://www.youtube.com/");
-    if (wm_alive(w)) w->icon = ICON_YOUTUBE;
-    return w;
-}
-
-window_t *app_browser(const char *url) {
-    window_t *w = wm_open("BTNav", ICON_BROWSER, 820, 560);
+browser_t *page_creer(window_t *w) {
+    int i = 0;
+    while (i < MAX_PAGES && pages[i]) i++;
+    if (i == MAX_PAGES) return 0;
     browser_t *b = kcalloc(sizeof *b);
-    b->hover_link = -1; b->pos = -1;
-    w->data = b;
-    w->paint = browser_paint; w->mouse = browser_mouse; w->key = browser_key;
-    w->scroll = browser_scroll; w->hover = browser_hover; w->on_close = browser_close;
-    navigate(w, url ? url : HOME, true);
-    return w;
+    if (!b) return 0;
+    b->w = w; b->hover_link = -1; b->pos = -1; b->champ_actif = -1;
+    pages[i] = b;
+    return b;
+}
+
+void page_fermer(browser_t *b) {
+    b->mort = true;
+    b->pending[0] = 0;
+    if (b->vid) { video_close(b->vid); b->vid = 0; }
+    if (b != en_charge) liberer(b);
+}
+
+void page_naviguer(browser_t *b, const char *saisie, bool empiler) { navigate(b, saisie, empiler); }
+void page_historique(browser_t *b, int sens) { go_history(b, sens); }
+bool page_peut(const browser_t *b, int sens) { return b->pos + sens >= 0 && b->pos + sens < b->nhist; }
+const char *page_url(const browser_t *b) { return b->pending[0] && !b->url[0] ? b->pending : b->url; }
+const char *page_titre(const browser_t *b) { return b->title; }
+bool page_occupee(const browser_t *b) { return b->loading || b->pending[0]; }
+bool page_sure(const browser_t *b) { return b->secure && starts(b->url, "https://"); }
+bool page_en_erreur(const browser_t *b) { return b->erreur; }
+int *page_defilement(browser_t *b) { return &b->scroll; }
+void page_hors_saisie(browser_t *b) { b->champ_actif = -1; }
+void page_lecture(browser_t *b, bool oui) { if (b->lecture != oui) { b->lecture = oui; b->laid_w = 0; b->scroll = 0; } }
+bool page_en_lecture(const browser_t *b) { return b->lecture; }
+
+void page_hote(const char *url, char *out, int max) {
+    char h[256] = ""; int port; char chemin[400]; bool https;
+    url_split(url, h, &port, chemin, &https);
+    strncpy(out, h, max - 1); out[max - 1] = 0;
+}
+
+void page_statut(browser_t *b, char *out, int max) {
+    char u[512];
+    if (b->hover_link >= 0 && b->hover_link < b->nlinks && url_resolve(b->url, b->links[b->hover_link], u, sizeof u))
+        snprintf(out, max, "%s", starts(u, "btos:envoyer:") ? "Envoyer le formulaire" : u);
+    else snprintf(out, max, "%s", b->status);
 }
