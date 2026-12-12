@@ -66,7 +66,7 @@ Indiquez votre prénom dans la colonne « Qui » quand vous prenez une tâche.
 ## v0.3 — fondations
 | Tâche | Qui | Notes |
 |---|---|---|
-| Pagination (mémoire virtuelle) | | prérequis pour isoler les programmes |
+| Pagination (mémoire virtuelle) | Nathan (+ son Claude) | fait : adresses identiques, page nulle interdite (pagination.c) ; restent les espaces séparés par programme |
 | Multitâche (plusieurs programmes en même temps) | | ordonnanceur + changement de contexte |
 | Anneau 3 pour les .exe + appels système | | un .exe qui plante ne doit plus faire planter l'OS |
 | Pilote disque (ATA/AHCI) + système de fichiers FAT32 | LilBull04 (+ son Claude) | IDE + SATA (AHCI) + clés USB (xHCI) + FAT32 + installation faits (v0.11) ; clavier, souris, hubs USB et clés exFAT faits ; restent NVMe, hubs USB 3 (SuperSpeed), UEFI |

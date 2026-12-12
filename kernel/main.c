@@ -5,6 +5,7 @@
 #include "net.h"
 #include "son.h"
 #include "acpi.h"
+#include "pagination.h"
 
 extern uint8_t kernel_end[];
 
@@ -36,6 +37,7 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     if (magic != 0x2BADB002) panic("pas demarre par un chargeur Multiboot");
 
     cpu_init();
+    pagination_init();              /* à partir d'ici, un pointeur nul plante au lieu de corrompre */
 
     /* la mémoire libre commence après le noyau et les modules chargés par GRUB */
     uintptr_t free_start = (uintptr_t)kernel_end;

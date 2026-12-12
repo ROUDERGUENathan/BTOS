@@ -24,7 +24,7 @@ développeurs (et à leurs Claude respectifs). Mettez-le à jour quand une déci
   (install.c), les fichiers de la partition FAT32 sont chargés par-dessus au démarrage et chaque `vfs_write`,
   `vfs_remove`, `vfs_mkdir` est aussi écrit sur le disque (`vfs_set_store`). `\Systeme` vient toujours de l'archive.
 - Disque : ata.c (IDE en PIO, sans IRQ, + liste commune des disques), ahci.c (SATA/AHCI par DMA, emplacement de
-  commande 0, sans IRQ ; adresses physiques = adresses du noyau car pas de pagination), fat.c (FAT32 + noms longs, testé sur PC : `tests/fat/lancer.sh` + fsck.fat),
+  commande 0, sans IRQ ; adresses physiques = adresses du noyau : la pagination est à l'identique, voir pagination.c, et la page 0 est interdite), fat.c (FAT32 + noms longs, testé sur PC : `tests/fat/lancer.sh` + fsck.fat),
   exfat.c (exFAT, appelé par les fonctions `fat_*` quand le volume est en exFAT ; testé sur PC contre le pilote exFAT
   du noyau Linux monté par udisks : `tests/exfat/lancer.sh`, et vérifié par `tests/exfat/verif.py`).
   Disque installé : MBR (boot/mbr.asm), secteur 1 = table « BTOSBOOT », secteurs 2–62 = boot/etape2.asm (lit le

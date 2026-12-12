@@ -4,6 +4,7 @@
  * Pas de pagination dans le noyau : les adresses des tables sont utilisées telles quelles. */
 #include "kernel.h"
 #include "acpi.h"
+#include "pagination.h"
 
 #define SCI_EN   1u                 /* ACPI actif */
 #define SLP_EN   (1u << 13)         /* « s'endormir maintenant » */
@@ -49,9 +50,7 @@ static const uint8_t *table(uint32_t adresse, const char *nom) {
 }
 
 static const uint8_t *fadt(const uint8_t **rsdt_out) {
-    uint32_t ebda;
-    __asm__ volatile("movzwl 0x40E, %0" : "=r"(ebda));          /* segment de l'EBDA, noté par le BIOS */
-    ebda <<= 4;
+    uint32_t ebda = (uint32_t)segment_ebda << 4;                /* noté par le BIOS, lu avant la pagination */
     const uint8_t *r = ebda >= 0x80000 && ebda < 0xA0000 ? chercher_rsdp(ebda, ebda + 1024) : 0;
     if (!r) r = chercher_rsdp(0xE0000, 0x100000);
     for (int i = 0; !r && i < nzones; i++) r = chercher_rsdp(zones[i].debut, zones[i].fin);   /* UEFI */

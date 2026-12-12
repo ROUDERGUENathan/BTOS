@@ -58,6 +58,13 @@ void plantage_afficher(const char *motif) {
         ligne_y += 8;
         snprintf(t, sizeof t, "exception %u  erreur %x  adresse %x  drapeaux %x", r->num, r->err, r->eip, r->eflags);
         ligne(font_mono, blanc, t);
+        if (r->num == 14) {                             /* faute de page : quelle adresse était visée ? */
+            uint32_t vise;
+            __asm__ volatile("mov %%cr2, %0" : "=r"(vise));
+            snprintf(t, sizeof t, "%s à l'adresse %x%s", r->err & 2 ? "écriture" : "lecture", vise,
+                     vise < 4096 ? "  (pointeur nul)" : "");
+            ligne(font_mono, jaune, t);
+        }
         snprintf(t, sizeof t, "eax %x  ebx %x  ecx %x  edx %x", r->eax, r->ebx, r->ecx, r->edx);
         ligne(font_mono, blanc, t);
         snprintf(t, sizeof t, "esi %x  edi %x  ebp %x", r->esi, r->edi, r->ebp);
