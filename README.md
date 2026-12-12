@@ -19,7 +19,7 @@ de **vrais programmes Windows (.exe)**.
 - **Écran distant (vrai YouTube)** : client VNC écrit de zéro. BTOS affiche en direct l'écran d'un vrai Chrome lancé sur le PC hôte et lui envoie souris, molette et clavier. C'est Chrome (sur le PC) qui affiche YouTube : BTOS montre son écran. Voir « Le vrai YouTube » plus bas.
 - **YouTube version BTOS** : le moteur JavaScript de BTOS exécute les données que YouTube place dans ses pages (`ytInitialData`), puis le script `/Systeme/youtube.js` construit la page : recherche (tapez `yt` suivi de mots-clés), miniatures, titres, chaînes, vues, page vidéo avec description et suggestions. La lecture des vidéos demandera un décodeur vidéo.
 - **Images JPEG** décodées par BTOS et affichées dans les pages (coins arrondis, cliquables).
-- **Navigateur web BTOS** : écrit de zéro, thème verre, barre d'adresse (adresse ou recherche), liens, historique, molette, titres, listes, texte préformaté, accents.
+- **BTNav**, le navigateur de BTOS : écrit de zéro, thème verre, barre d'adresse (adresse ou recherche), liens, historique, molette, titres, listes, texte préformaté, accents.
 - **Fluidité** : le curseur est dessiné directement à l'écran, un mouvement de souris ne recompose plus tout le bureau.
 - **Matériel des PC récents** : démarrage BIOS et UEFI 64 bits, extinction et redémarrage ACPI, réseau Realtek RTL8139 et Intel PRO/1000, son AC97 et Intel HD Audio, disques IDE et SATA, clavier, souris et clés USB.
 - **Réglages rapides** (en haut à droite) : volume, luminosité, mode nuit, style, clavier, mode avion, verrouillage, arrêt.

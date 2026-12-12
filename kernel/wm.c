@@ -381,7 +381,7 @@ typedef struct { const char *label; int icon; const char *target; } launcher_t;
 static const launcher_t desk_items[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
     { "Fichiers", ICON_FILES, "app:files" },
-    { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "BTNav", ICON_BROWSER, "app:browser" },
     { "YouTube", ICON_YOUTUBE, "app:youtube" },
     { "Chrome distant", ICON_REMOTE, "app:remote" },
     { "BTIA", ICON_AI, "app:ai" },
@@ -392,7 +392,7 @@ static const launcher_t desk_items[] = {
 #define NDESK (int)(sizeof desk_items / sizeof *desk_items)
 static const launcher_t pinned[] = {
     { "Terminal", ICON_TERMINAL, "app:terminal" },
-    { "Navigateur", ICON_BROWSER, "app:browser" },
+    { "BTNav", ICON_BROWSER, "app:browser" },
     { "YouTube", ICON_YOUTUBE, "app:youtube" },
     { "BTIA", ICON_AI, "app:ai" },
     { "Fichiers", ICON_FILES, "app:files" },
@@ -402,7 +402,7 @@ static const launcher_t pinned[] = {
 #define NPIN 7
 static const launcher_t menu_items[] = {
     { "BTIA (IA locale)", ICON_AI, "app:ai" },
-    { "Navigateur web", ICON_BROWSER, "app:browser" },
+    { "BTNav (web)", ICON_BROWSER, "app:browser" },
     { "YouTube", ICON_YOUTUBE, "app:youtube" },
     { "Chrome distant (écran du PC)", ICON_REMOTE, "app:remote" },
     { "Taille de l'écran", ICON_SCREEN, "app:screen" },
@@ -503,6 +503,14 @@ static void local_time(rtc_time_t *t) {
         int md = mdays[t->month - 1] + (t->month == 2 && t->year % 4 == 0);
         if (t->day > md) { t->day = 1; if (++t->month > 12) { t->month = 1; t->year++; } }
     } else if (t->hour < 0) { t->hour += 24; if (--t->day < 1) { if (--t->month < 1) { t->month = 12; t->year--; } t->day = mdays[t->month - 1]; } }
+}
+
+void wm_date_longue(char *out, int n) {
+    static const char *jours[] = { "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi" };
+    static const char *mois[] = { "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
+                                  "septembre", "octobre", "novembre", "décembre" };
+    rtc_time_t t; local_time(&t);
+    snprintf(out, n, "%s %d %s · %02d:%02d", jours[weekday(t.year, t.month, t.day)], t.day, mois[(t.month - 1) % 12], t.hour, t.min);
 }
 
 static void paint_desktop(void) {

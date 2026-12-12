@@ -440,7 +440,7 @@ static void tool_exec(const char *name, const char *args, int alen, char *res, i
             snprintf(res, rmax, "Application ouverte : %s", a1);
         } else if (!strnicmp(a1, "http", 4) || strchr_k(a1, '.')) {
             if (a1[0] == '/') { norm_path(a1, path, sizeof path); if (vfs_find(path)) { open_path(path, 0); snprintf(res, rmax, "Fichier ouvert : %s", path); } else snprintf(res, rmax, "Introuvable : %s", path); }
-            else { app_browser(a1); snprintf(res, rmax, "Page ouverte dans le Navigateur : %s", a1); }
+            else { app_browser(a1); snprintf(res, rmax, "Page ouverte dans BTNav : %s", a1); }
         } else {
             norm_path(a1, path, sizeof path);
             if (vfs_find(path)) { open_path(path, 0); snprintf(res, rmax, "Ouvert : %s", path); }

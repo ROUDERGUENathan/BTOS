@@ -39,6 +39,7 @@ rect_t wm_client(window_t *w);
 void draw_icon(surface_t *s, int type, int x, int y, int size);
 void wm_message_box(const char *title, const char *text);   /* boîte modale (bloquante) */
 void wm_notify(const char *text);
+void wm_date_longue(char *out, int n);     /* « samedi 12 décembre - 18:05 » */
 bool wm_confirm(const char *title, const char *text);       /* Oui / Non */
 bool wm_set_theme(const char *name);
 bool wm_set_resolution(int w, int h);      /* change la taille de l'écran ; faux si impossible */
