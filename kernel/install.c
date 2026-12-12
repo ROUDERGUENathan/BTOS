@@ -352,7 +352,7 @@ static void inst_mouse(window_t *w, int ev, int x, int y) {
 window_t *app_installer(void) {
     if (ins.win && wm_alive(ins.win)) return ins.win;
     if (ins.state != S_RUN) ins.state = S_CHOOSE;
-    window_t *w = wm_open("Installer BTOS", ICON_DISK, 600, 150 + (inst_count() > 1 ? inst_count() : 1) * 74 + 60);
+    window_t *w = wm_open("Installer BTOS", ICON_DISK, 600, 150 + (inst_count() > 1 ? inst_count() : 1) * 74 + 90);
     w->paint = inst_paint; w->mouse = inst_mouse;
     w->resizable = false;
     ins.win = w;
