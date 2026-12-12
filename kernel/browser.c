@@ -11,6 +11,7 @@
 #include "vfs.h"
 #include "video.h"
 #include "css.h"
+#include "btnav_logo.h"
 
 static const uint32_t INK = RGB(20, 24, 40);
 static const uint32_t LINK = RGB(60, 90, 230);
@@ -2283,11 +2284,13 @@ static void texte_borne(surface_t *s, const font_t *f, int x, int y, int max, co
 static void acc_dessiner(browser_t *b, surface_t *s, rect_t pr) {
     int w = pr.w, x0 = pr.x, y0 = pr.y - b->scroll;
 
-    /* logo et nom */
-    int ln = text_width(font_big, "BTNav"), gx = x0 + (w - 56 - 14 - ln) / 2;
-    fill_round(s, gx, y0 + 10, 54, 54, 16, RGB(43, 58, 140));
-    draw_icon(s, ICON_PRISM, gx + 5, y0 + 15, 44);
-    draw_text(s, font_big, gx + 68, y0 + 10 + (54 - font_big->height) / 2, "BTNav", RGB(43, 58, 140));
+    /* le logo seul, posé directement sur la page */
+    int gx = x0 + (w - BTNAV_LOGO_W) / 2;
+    for (int j = 0; j < BTNAV_LOGO_H; j++)
+        for (int i = 0; i < BTNAV_LOGO_W; i++) {
+            uint32_t px = btnav_logo[j * BTNAV_LOGO_W + i];
+            if (px >> 24) fill_rect(s, gx + i, y0 + 4 + j, 1, 1, px);
+        }
     char quand[64];
     wm_date_longue(quand, sizeof quand);
     draw_text_center(s, font_ui, (rect_t){ x0, y0 + 68, w, 20 }, quand, RGBA(20, 24, 40, 150));
