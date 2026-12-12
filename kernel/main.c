@@ -36,7 +36,8 @@ void kmain(uint32_t magic, multiboot_info_t *mb) {
     __asm__ volatile("sti");
 
     net_init();
-    kprintf(snd_init() ? "Son : AC97\n" : "Son : aucune carte\n");
+    int son = snd_init();
+    kprintf(son == 2 ? "Son : Intel HD Audio\n" : son ? "Son : AC97\n" : "Son : aucune carte\n");
     wm_init();
     net_idle = wm_pump;
     wm_notify(net.configured ? "Bienvenue dans BTOS ! Connecté à Internet." : "Bienvenue dans BTOS ! (hors ligne)");

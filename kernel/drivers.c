@@ -1,9 +1,10 @@
 /* BTOS — pilotes de base : minuterie, clavier (AZERTY/QWERTY), souris PS/2, horloge CMOS */
 #include "kernel.h"
+#include "son_hda.h"
 
 /* ======================= minuterie (PIT) ======================= */
 volatile uint32_t ticks;
-static void timer_irq(regs_t *r) { (void)r; ticks++; }
+static void timer_irq(regs_t *r) { (void)r; ticks++; hda_tick(); }
 
 void timer_init(void) {
     uint32_t div = 1193182 / 100;
