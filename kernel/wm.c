@@ -1,6 +1,7 @@
 /* BTOS — gestionnaire de fenêtres « Verre » : fond d'écran, fenêtres translucides,
  * dock, menu Démarrer, icônes du bureau, curseur. Tout est redessiné à chaque image
  * dans un tampon hors écran puis copié vers l'écran. */
+#include "acpi.h"
 #include "wm.h"
 #include "vfs.h"
 #include "net.h"
@@ -30,12 +31,16 @@ char tz_name[8] = "Paris"; int tz_offset = 1;
 
 static inline void outw(uint16_t p, uint16_t v) { __asm__ volatile("outw %0,%1" :: "a"(v), "Nd"(p)); }
 void power_off(void) {
+    acpi_off();                                          /* vrai PC */
     outw(0x604, 0x2000); outw(0xB004, 0x2000); outw(0x4004, 0x3400);
     wm_message_box("Arrêt", "Vous pouvez maintenant éteindre l'ordinateur.");
 }
 void reboot(void) {
-    while (inb(0x64) & 2) {}
+    for (int i = 0; i < 100000 && (inb(0x64) & 2); i++) io_wait();   /* absent sur certains PC */
     outb(0x64, 0xFE);
+    sleep_ms(200);
+    acpi_reset();                               /* PC sans contrôleur clavier 8042 */
+    outb(0xCF9, 0x06);                          /* puis le registre de réinitialisation du chipset */
     for (;;) __asm__ volatile("hlt");
 }
 
